@@ -56,6 +56,7 @@ pub fn run_headless(port: Option<String>) -> i32 {
 
     let mut editor: Option<Child> = None;
     let mut watch = ThemeWatch::new();
+    let mut usage_log = crate::usagelog::UsageLog::new();
     // cache the sample — clone only when the feed publishes a new one
     let mut last_feed_gen = 0u64;
     let mut sample = feed.latest();
@@ -125,6 +126,9 @@ pub fn run_headless(port: Option<String>) -> i32 {
         if fgen != last_feed_gen {
             last_feed_gen = fgen;
             sample = feed.latest(); // Arc lists → clone is refcount bumps
+            // history log rides this exact moment — fresh values already
+            // in memory, cost is one ~120-byte append every 5s
+            usage_log.write(&sample);
         }
 
         // Dynamic signature — hash of every dynamic widget's text, bar

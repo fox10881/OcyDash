@@ -30,6 +30,7 @@ mod render;
 mod sensors;
 mod startup;
 mod theme;
+mod usagelog;
 mod vram;
 
 use std::sync::Arc;

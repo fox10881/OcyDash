@@ -177,6 +177,22 @@ Verified live naming (9800X3D + RTX 5070 Ti, fw-bundled HWiNFO):
   clocks; "Average Effective Clock", FCLK/UCLK, "L3 Cache (CCD1)" and
   "Frequency Limit - Global" stay dropdown-only overrides.
 
+**Usage history log (`src/usagelog.rs`, since 1.3.0):** the headless
+service appends one CSV row (~100 bytes) per fresh sample, decimated
+to 5s, into `%APPDATA%\ocydash\logs\usage-YYYY-MM-DD.csv` — daily
+files, 7-day retention by lexicographic filename comparison (pruned
+at startup + each midnight rollover). Design intent is zero marginal
+cost: every value is already in memory for the LCD feed, so logging
+is one format!+append syscall per 5s (~1.7MB/day). Headless-only
+hook (the editor runs its own feed — hooking there too would
+duplicate rows); alive-only writes, so feed outages show up as CSV
+gaps. IO errors are one-shot slog()'d and never affect the loop.
+Windows per-process GPU-memory PDH counters are BROKEN on at least
+one 9800X3D+5070Ti machine (pid instances report more than the
+adapter total — WDDM shared-surface double-counting), which is why
+no per-process feature was built on them; GPU-engine-utilization
+per-process counters looked sane in the same probe.
+
 ## Build / run
 
 ```sh
