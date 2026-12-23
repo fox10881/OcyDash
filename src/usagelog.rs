@@ -30,7 +30,9 @@ gpu_temp_c,gpu_load_pct,gpu_power_w,gpu_core_clock_mhz,gpu_mem_clock_mhz,\
 gpu_fan_rpm,cpu_fan_rpm,pump_rpm,ram_used_gb,ram_load_pct,vram_used_gb,vram_load_pct\n";
 
 pub struct UsageLog {
-    dir: PathBuf,
+    /// None = disabled (APPDATA missing — a relative fallback would
+    /// risk writing into the scheduler's cwd, e.g. system32)
+    dir: Option<PathBuf>,
     file: Option<File>,
     /// yyyy-mm-dd of the open file — midnight rollover detection
     day: String,
@@ -42,12 +44,12 @@ pub struct UsageLog {
 impl UsageLog {
     pub fn new() -> Self {
         let dir = std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join("ocydash")
-            .join("logs");
-        let _ = fs::create_dir_all(&dir);
-        prune(&dir);
+            .ok()
+            .map(|ap| PathBuf::from(ap).join("ocydash").join("logs"));
+        if let Some(d) = &dir {
+            let _ = fs::create_dir_all(d);
+            prune(d);
+        }
         Self {
             dir,
             file: None,
@@ -65,15 +67,16 @@ impl UsageLog {
         if !s.alive || self.last.elapsed() < INTERVAL {
             return;
         }
+        let Some(dir) = self.dir.clone() else { return };
         self.last = Instant::now();
         let now = chrono::Local::now();
         let day = now.format("%Y-%m-%d").to_string();
         if day != self.day || self.file.is_none() {
-            self.file = open_daily(&self.dir, &day);
+            self.file = open_daily(&dir, &day);
             if self.file.is_some() {
                 self.err_noted = false;
                 // day rolled over — expiry is due again
-                prune(&self.dir);
+                prune(&dir);
             } else {
                 self.note_err("cannot open daily csv");
                 return;
