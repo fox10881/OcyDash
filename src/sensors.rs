@@ -820,6 +820,24 @@ fn pick_prefer(list: &[SensorEntry], needle: &str) -> f64 {
     pick(list, needle)
 }
 
+/// The GPU core clock specifically: NVIDIA/AMD name the reading exactly
+/// 'GPU Clock' (long-form entries end with ': GPU Clock'), Intel says
+/// 'GPU Core Clock'. Suffix-match the exact reading so 'GPU Memory
+/// Clock', 'GPU Video Clock', 'GPU Effective Clock' and 'GPU Crossbar
+/// Clock' can't collide — discrete (checked) entries first.
+fn pick_gpu_core(list: &[SensorEntry]) -> f64 {
+    if let Some(e) = list
+        .iter()
+        .find(|e| e.checked && e.sensorname.ends_with(": GPU Clock"))
+    {
+        return num(&e.value);
+    }
+    if let Some(e) = list.iter().find(|e| e.sensorname.ends_with(": GPU Clock")) {
+        return num(&e.value);
+    }
+    0.0
+}
+
 /// Motherboard fan header matching an exact suffix (e.g. ": CPU").
 fn pick_fan(list: &[SensorEntry], suffix: &str) -> f64 {
     list.iter()
@@ -888,11 +906,46 @@ fn extract(b: &BinFile) -> SysSample {
                 0.0
             }
         },
-        // clock auto-picks: pick_prefer scopes the needle first because
-        // every discrete-GPU clock entry carries `checked` — a bare
-        // checked-first pick would mix up core/memory clocks
-        cpu_clock: pick_prefer(&cpu.clock_list, "Effective"),
-        gpu_core_clock: pick_prefer(&gpu.clock_list, "Core Clock"),
+        // clock auto-picks (verified live on 9800X3D + RTX 5070 Ti):
+        // CPU — the per-core entries are 'Core N Clock (perf #X)' beside
+        // per-thread 'Core N T0/T1 Effective Clock' values that idle in
+        // the double digits; a single one of those on the panel reads as
+        // nonsense, so the auto value is the MAX instantaneous core
+        // clock (what CPU-Z users expect). 'Average Effective Clock'
+        // stays in the override list for anyone preferring the honest
+        // mean. Intel names differ slightly but match the same pattern.
+        cpu_clock: {
+            let per_core_max = cpu
+                .clock_list
+                .iter()
+                .filter(|e| {
+                    e.sensorname.starts_with("Core ")
+                        && e.sensorname.contains(" Clock")
+                        && !e.sensorname.contains("Effective")
+                })
+                .map(|e| num(&e.value))
+                .fold(0.0f64, f64::max);
+            if per_core_max > 0.0 {
+                per_core_max
+            } else {
+                pick_prefer(&cpu.clock_list, "Effective")
+            }
+        },
+        // GPU — NVIDIA/AMD call the core clock exactly 'GPU Clock';
+        // 'GPU Core Clock' is an Intel-ism. Entries are long-form
+        // 'SENSOR : READING', so a suffix test pins the reading exactly
+        // ('GPU Memory Clock' et al. can't collide). pick_prefer scopes
+        // needles to checked entries first because EVERY discrete-GPU
+        // entry carries `checked` — a bare checked-first pick would mix
+        // up core/memory clocks.
+        gpu_core_clock: {
+            let v = pick_gpu_core(&gpu.clock_list);
+            if v > 0.0 {
+                v
+            } else {
+                pick_prefer(&gpu.clock_list, "Core Clock")
+            }
+        },
         gpu_mem_clock: pick_prefer(&gpu.clock_list, "Memory Clock"),
         cpu_temps: Arc::new(to_pairs(&cpu.temperature_list)),
         cpu_loads: Arc::new(to_pairs(&cpu.utilization_list)),
@@ -1327,24 +1380,26 @@ mod tests {
     }
 
     /// The bin schema must round-trip clock lists end-to-end, and the
-    /// auto-picks must land on the discrete GPU's core/memory clocks —
-    /// even though EVERY discrete entry carries the `checked` flag.
+    /// auto-picks must land on the right entries — verified live on the
+    /// 9800X3D + RTX 5070 Ti naming ("GPU Clock", "Core N Clock (perf..)").
     #[test]
     fn clock_schema_roundtrip() {
         let rs = vec![
-            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 0 Clock", 4700.0),
-            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 0 Effective Clock", 4650.0),
-            clock(LOC_GPU, "AMD Radeon", "GPU Core Clock", 800.0),
-            clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Core Clock", 2625.0),
+            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 0 Clock (perf #4)", 4700.0),
+            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 1 Clock (perf #3)", 5215.0),
+            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 0 T0 Effective Clock", 750.0),
+            clock(LOC_GPU, "AMD Radeon", "GPU Clock", 600.0),
+            clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Clock", 2625.0),
             clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Memory Clock", 1750.0),
+            clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Effective Clock", 2600.0),
         ];
         let path = std::env::temp_dir().join("ocydash_schema_test.bin");
         let s = super::write_native_bin(&rs, &path).expect("bin write+parse");
         let _ = std::fs::remove_file(&path);
-        assert_eq!(s.gpu_core_clock, 2625.0, "discrete core clock wins");
+        assert_eq!(s.gpu_core_clock, 2625.0, "discrete 'GPU Clock' wins");
         assert_eq!(s.gpu_mem_clock, 1750.0, "discrete memory clock wins");
-        assert_eq!(s.cpu_clock, 4650.0, "effective clock preferred");
-        assert_eq!(s.gpu_clocks.len(), 3, "all gpu clock entries kept");
-        assert_eq!(s.cpu_clocks.len(), 2, "all cpu clock entries kept");
+        assert_eq!(s.cpu_clock, 5215.0, "max per-core clock, not idle thread-effective");
+        assert_eq!(s.gpu_clocks.len(), 4, "all gpu clock entries kept");
+        assert_eq!(s.cpu_clocks.len(), 3, "all cpu clock entries kept");
     }
 }

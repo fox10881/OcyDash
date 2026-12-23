@@ -166,6 +166,17 @@ checked-first pick would mix up core/memory clocks. VRAM/clock widgets:
 GpuVramUsed/Total/Load (Load supports bar mode), CpuClock, GpuCoreClock,
 GpuMemClock; clocks expose the CpuClock/GpuClock override categories.
 
+Verified live naming (9800X3D + RTX 5070 Ti, fw-bundled HWiNFO):
+- NVIDIA core clock reading is exactly **"GPU Clock"** — "GPU Core
+  Clock" does NOT exist (it's an Intel-ism); siblings are GPU Memory /
+  Video / Effective / Crossbar Clock. Auto-pick = suffix match on
+  `": GPU Clock"` (pick_gpu_core).
+- CPU per-core entries are `Core N Clock (perf #X)`; per-thread
+  `Core N T0/T1 Effective Clock` idle in the double digits — useless
+  as a panel scalar. Auto-pick = MAX of the non-effective per-core
+  clocks; "Average Effective Clock", FCLK/UCLK, "L3 Cache (CCD1)" and
+  "Frequency Limit - Global" stay dropdown-only overrides.
+
 ## Build / run
 
 ```sh
