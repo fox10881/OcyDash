@@ -130,6 +130,42 @@ throttled to 2s.
 Feed events append to `%APPDATA%\ocydash\sensors.log` (`slog()`) — the
 production diagnostic channel for the windowless build.
 
+**VRAM (`src/vram.rs`, since 1.2.0):** dedicated-VRAM usage comes from
+DXGI+PDH, NOT HWiNFO — no admin, no driver, no single-client contention,
+and the numbers are bit-exact Task Manager's. Lessons burned in:
+- `IDXGIAdapter3::QueryVideoMemoryInfo` reports **per-PROCESS** usage
+  (verified empirically: 0 bytes in a process with no GPU allocations
+  while nvidia-smi showed 4.5 GB used) — useless for system-wide VRAM.
+- The system-wide source is the PDH counter
+  `\GPU Adapter Memory(*)\Dedicated Usage` (bytes per adapter node) —
+  added via `PdhAddEnglishCounterW` so localized Windows builds still
+  resolve it. Instances are `luid_0x<hi>_0x<lo>_phys_N`; the right one
+  is matched by the adapter LUID from DXGI `GetDesc1`.
+- Adapter pick = largest `DedicatedVideoMemory` (discrete card on
+  iGPU+dGPU boxes), VendorId 0x1414 (Microsoft Basic Render/RDP) skipped.
+  DXGI is used once at startup for identity+total, then released; PDH
+  serves every tick. Injection happens in `start_feed`'s publish loop —
+  overwrite-on-valid only, so a driver-reload gap keeps the last value.
+- windows-sys 0.61 dropped ALL COM interfaces (no Dxgi module at all) —
+  the vtables are hand-rolled in vram.rs. Verified against SDK
+  10.0.26100: EnumAdapters1=factory slot 12, GetDesc1=adapter slot 10.
+  IID_IDXGIAdapter3 is `645967a4-1392-4310-a798-8053ce3e93fd` — the
+  `1392-4310` middle is unusual and the internet is full of wrong copies.
+- `cargo test` cannot run un-elevated: build.rs embeds the
+  requireAdministrator manifest into the test harness binary too, so
+  the harness exe itself fails with error 740 (pre-existing — affects
+  the theme.rs tests as well).
+
+**Clock readings (since 1.2.0):** the discovery sweep now includes
+TY_CLOCK (6) for CPU/GPU — GPU Core/Memory Clock + CPU core/effective
+clocks flow into `clock_list` bin entries (a schema addition the vendor
+helper never writes — serde defaults keep the fallback path at zero).
+Auto-picks use `pick_prefer` (needle-scoped checked match) because the
+native writer marks EVERY discrete-GPU entry `checked` — a bare
+checked-first pick would mix up core/memory clocks. VRAM/clock widgets:
+GpuVramUsed/Total/Load (Load supports bar mode), CpuClock, GpuCoreClock,
+GpuMemClock; clocks expose the CpuClock/GpuClock override categories.
+
 ## Build / run
 
 ```sh

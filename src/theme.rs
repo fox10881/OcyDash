@@ -62,6 +62,12 @@ pub enum WidgetKind {
     RamUsed,
     RamFree,
     RamLoad,
+    GpuVramUsed,
+    GpuVramTotal,
+    GpuVramLoad,
+    CpuClock,
+    GpuCoreClock,
+    GpuMemClock,
     Clock,
     CustomText { text: String },
 }
@@ -84,6 +90,12 @@ impl WidgetKind {
         ("RAM Used", WidgetKind::RamUsed),
         ("RAM Free", WidgetKind::RamFree),
         ("RAM Load", WidgetKind::RamLoad),
+        ("VRAM Used", WidgetKind::GpuVramUsed),
+        ("VRAM Total", WidgetKind::GpuVramTotal),
+        ("VRAM Load", WidgetKind::GpuVramLoad),
+        ("CPU Clock", WidgetKind::CpuClock),
+        ("GPU Core Clock", WidgetKind::GpuCoreClock),
+        ("GPU Memory Clock", WidgetKind::GpuMemClock),
         ("Clock", WidgetKind::Clock),
         (
             "Custom Text",
@@ -111,6 +123,12 @@ impl WidgetKind {
             Self::RamUsed => "RAM Used",
             Self::RamFree => "RAM Free",
             Self::RamLoad => "RAM Load",
+            Self::GpuVramUsed => "VRAM Used",
+            Self::GpuVramTotal => "VRAM Total",
+            Self::GpuVramLoad => "VRAM Load",
+            Self::CpuClock => "CPU Clock",
+            Self::GpuCoreClock => "GPU Core Clock",
+            Self::GpuMemClock => "GPU Memory Clock",
             Self::Clock => "Clock",
             Self::CustomText { .. } => "Custom Text",
         }
@@ -131,6 +149,8 @@ impl WidgetKind {
             Self::GpuPower => GpuPower,
             Self::GpuFan => GpuFan,
             Self::RamLoad => RamLoad,
+            Self::CpuClock => CpuClock,
+            Self::GpuCoreClock | Self::GpuMemClock => GpuClock,
             _ => return None,
         })
     }
@@ -283,6 +303,7 @@ impl Widget {
             WidgetKind::CpuLoad => self.val(s, CpuLoad, s.cpu_load),
             WidgetKind::GpuLoad => self.val(s, GpuLoad, s.gpu_load),
             WidgetKind::RamLoad => self.val(s, RamLoad, s.ram_load),
+            WidgetKind::GpuVramLoad => s.vram_load,
             _ => return None,
         };
         if !s.alive {
@@ -309,7 +330,10 @@ impl Widget {
     pub fn supports_bar(&self) -> bool {
         matches!(
             self.kind,
-            WidgetKind::CpuLoad | WidgetKind::GpuLoad | WidgetKind::RamLoad
+            WidgetKind::CpuLoad
+                | WidgetKind::GpuLoad
+                | WidgetKind::RamLoad
+                | WidgetKind::GpuVramLoad
         )
     }
 
@@ -461,6 +485,51 @@ impl Widget {
                     d,
                     self.val(s, RamLoad, s.ram_load),
                     if self.show_unit { "%" } else { "" }
+                )
+            }
+            WidgetKind::GpuVramUsed => {
+                format!(
+                    "{:.*}{}",
+                    d,
+                    s.vram_used,
+                    if self.show_unit { " GB" } else { "" }
+                )
+            }
+            WidgetKind::GpuVramTotal => {
+                format!(
+                    "{:.*}{}",
+                    d,
+                    s.vram_total,
+                    if self.show_unit { " GB" } else { "" }
+                )
+            }
+            WidgetKind::GpuVramLoad => {
+                format!(
+                    "{:.*}{}",
+                    d,
+                    s.vram_load,
+                    if self.show_unit { "%" } else { "" }
+                )
+            }
+            WidgetKind::CpuClock => {
+                format!(
+                    "{:.0}{}",
+                    self.val(s, CpuClock, s.cpu_clock),
+                    if self.show_unit { " MHz" } else { "" }
+                )
+            }
+            WidgetKind::GpuCoreClock => {
+                format!(
+                    "{:.0}{}",
+                    self.val(s, GpuClock, s.gpu_core_clock),
+                    if self.show_unit { " MHz" } else { "" }
+                )
+            }
+            WidgetKind::GpuMemClock => {
+                format!(
+                    "{:.0}{}",
+                    self.val(s, GpuClock, s.gpu_mem_clock),
+                    if self.show_unit { " MHz" } else { "" }
                 )
             }
             WidgetKind::Clock => {

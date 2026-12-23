@@ -77,6 +77,18 @@ pub struct SysSample {
     pub ram_free: f64,
     /// RAM utilization %
     pub ram_load: f64,
+    /// VRAM used GB (DXGI/PDH — Task Manager's exact "dedicated" number)
+    pub vram_used: f64,
+    /// VRAM total GB (static hardware size of the discrete adapter)
+    pub vram_total: f64,
+    /// VRAM utilization % — derived: used/total*100
+    pub vram_load: f64,
+    /// CPU clock MHz (auto-pick — see extract(); overrides via CpuClock)
+    pub cpu_clock: f64,
+    /// GPU core clock MHz
+    pub gpu_core_clock: f64,
+    /// GPU memory clock MHz
+    pub gpu_mem_clock: f64,
 
     // Full reported lists per category — (display name, value) pairs.
     // Widgets use these for the manual sensor override (sensor_idx);
@@ -92,6 +104,8 @@ pub struct SysSample {
     pub gpu_powers: Arc<Vec<(String, f64)>>,
     pub gpu_fans: Arc<Vec<(String, f64)>>,
     pub ram_loads: Arc<Vec<(String, f64)>>,
+    pub cpu_clocks: Arc<Vec<(String, f64)>>,
+    pub gpu_clocks: Arc<Vec<(String, f64)>>,
 }
 
 /// Sensor categories a widget can draw from (drives the Inspector dropdown).
@@ -106,6 +120,8 @@ pub enum SensorCat {
     GpuPower,
     GpuFan,
     RamLoad,
+    CpuClock,
+    GpuClock,
 }
 
 impl SysSample {
@@ -121,6 +137,8 @@ impl SysSample {
             SensorCat::GpuPower => &self.gpu_powers,
             SensorCat::GpuFan => &self.gpu_fans,
             SensorCat::RamLoad => &self.ram_loads,
+            SensorCat::CpuClock => &self.cpu_clocks,
+            SensorCat::GpuClock => &self.gpu_clocks,
         }
     }
 
@@ -172,6 +190,8 @@ struct Layout {
     power_draw_list: Vec<SensorEntry>,
     #[serde(rename = "fanSpeed_list", default)]
     fan_speed_list: Vec<SensorEntry>,
+    #[serde(default)]
+    clock_list: Vec<SensorEntry>,
     #[serde(default)]
     name_list: Vec<SensorEntry>,
 }
@@ -627,14 +647,32 @@ pub fn start_feed(stop: Arc<AtomicBool>) -> SensorHandle {
     std::thread::spawn(move || {
         let mut feed = SensorFeed::new();
         feed.ensure();
+        // DXGI+PDH VRAM tracker — independent of the HWiNFO feed entirely
+        // (no driver, no admin, no single-client contention), so both the
+        // headless service and the editor resolve it for themselves
+        let mut vram = crate::vram::VramTracker::new();
         let mut was_alive = false;
         while !stop.load(Ordering::Relaxed) {
             match feed.poll() {
-                Some(s) => {
+                Some(mut s) => {
                     if !was_alive {
                         slog("feed live");
                     }
                     was_alive = true;
+                    // overwrite only on a valid sample — a transient PDH
+                    // gap (driver reload) keeps the last reading instead
+                    // of flashing 0.0 GB
+                    if let Some(tr) = vram.as_mut() {
+                        if let Some(v) = tr.sample() {
+                            s.vram_used = v.used_gb;
+                            s.vram_total = v.total_gb;
+                            s.vram_load = if v.total_gb > 0.0 {
+                                v.used_gb / v.total_gb * 100.0
+                            } else {
+                                0.0
+                            };
+                        }
+                    }
                     *h.inner.lock().unwrap() = s;
                     h.generation.fetch_add(1, Ordering::Relaxed);
                 }
@@ -764,6 +802,24 @@ fn pick(list: &[SensorEntry], needle: &str) -> f64 {
     num(&list[0].value)
 }
 
+/// Needle-scoped pick: consider only entries containing `needle`,
+/// preferring a `checked` one among them. Needed for multi-reading
+/// lists where the writer marks EVERY discrete-GPU entry checked — a
+/// bare checked-first pick would grab whatever sorts first regardless
+/// of the needle ("GPU Memory Clock" for a "Core Clock" query).
+fn pick_prefer(list: &[SensorEntry], needle: &str) -> f64 {
+    if let Some(e) = list
+        .iter()
+        .find(|e| e.checked && e.sensorname.contains(needle))
+    {
+        return num(&e.value);
+    }
+    if let Some(e) = list.iter().find(|e| e.sensorname.contains(needle)) {
+        return num(&e.value);
+    }
+    pick(list, needle)
+}
+
 /// Motherboard fan header matching an exact suffix (e.g. ": CPU").
 fn pick_fan(list: &[SensorEntry], suffix: &str) -> f64 {
     list.iter()
@@ -832,6 +888,12 @@ fn extract(b: &BinFile) -> SysSample {
                 0.0
             }
         },
+        // clock auto-picks: pick_prefer scopes the needle first because
+        // every discrete-GPU clock entry carries `checked` — a bare
+        // checked-first pick would mix up core/memory clocks
+        cpu_clock: pick_prefer(&cpu.clock_list, "Effective"),
+        gpu_core_clock: pick_prefer(&gpu.clock_list, "Core Clock"),
+        gpu_mem_clock: pick_prefer(&gpu.clock_list, "Memory Clock"),
         cpu_temps: Arc::new(to_pairs(&cpu.temperature_list)),
         cpu_loads: Arc::new(to_pairs(&cpu.utilization_list)),
         cpu_powers: Arc::new(to_pairs(&cpu.power_draw_list)),
@@ -841,6 +903,8 @@ fn extract(b: &BinFile) -> SysSample {
         gpu_powers: Arc::new(to_pairs(&gpu.power_draw_list)),
         gpu_fans: Arc::new(to_pairs(&gpu.fan_speed_list)),
         ram_loads: Arc::new(to_pairs(&b.mem.utilization_list)),
+        cpu_clocks: Arc::new(to_pairs(&cpu.clock_list)),
+        gpu_clocks: Arc::new(to_pairs(&gpu.clock_list)),
         ..Default::default()
     };
     for e in &cpu.temperature_list {
@@ -870,10 +934,12 @@ fn write_native_bin(rs: &[crate::hwinfo::Reading], path: &PathBuf) -> Option<Sys
     let mut cpu_l = Vec::new();
     let mut cpu_p = Vec::new();
     let mut cpu_f = Vec::new();
+    let mut cpu_ck = Vec::new();
     let mut gpu_t = Vec::new();
     let mut gpu_l = Vec::new();
     let mut gpu_p = Vec::new();
     let mut gpu_f = Vec::new();
+    let mut gpu_ck = Vec::new();
     let mut cpu_name = String::new();
     let mut gpu_names: Vec<(bool, String)> = Vec::new(); // (discrete, name)
     let mut mem_used = 0.0f64;
@@ -903,6 +969,9 @@ fn write_native_bin(rs: &[crate::hwinfo::Reading], path: &PathBuf) -> Option<Sys
             (hw::LOC_CPU, hw::TY_FAN) => {
                 cpu_f.push(json!({"sensorname": long, "value": r.value, "checked": false}));
             }
+            (hw::LOC_CPU, hw::TY_CLOCK) => {
+                cpu_ck.push(json!({"sensorname": r.name, "value": r.value, "checked": r.name.contains("Effective")}));
+            }
             (hw::LOC_MOBO, hw::TY_FAN) | (hw::LOC_COOLER, hw::TY_FAN) => {
                 // "{mobo} : CPU" ends with ": CPU" → pick_fan's suffix match
                 cpu_f.push(json!({"sensorname": long, "value": r.value, "checked": false}));
@@ -921,6 +990,9 @@ fn write_native_bin(rs: &[crate::hwinfo::Reading], path: &PathBuf) -> Option<Sys
             }
             (hw::LOC_GPU, hw::TY_FAN) => {
                 gpu_f.push(json!({"sensorname": long, "value": r.value, "checked": discrete(&r.sensor_name)}));
+            }
+            (hw::LOC_GPU, hw::TY_CLOCK) => {
+                gpu_ck.push(json!({"sensorname": long, "value": r.value, "checked": discrete(&r.sensor_name)}));
             }
             (hw::LOC_SYSTEM, hw::TY_OTHER) => match r.name.as_str() {
                 "Physical Memory Used" => mem_used = r.value / 1024.0,
@@ -953,6 +1025,7 @@ fn write_native_bin(rs: &[crate::hwinfo::Reading], path: &PathBuf) -> Option<Sys
             "utilization_list": cpu_l,
             "powerDraw_list": cpu_p,
             "fanSpeed_list": cpu_f,
+            "clock_list": cpu_ck,
             "name_list": names(vec![cpu_name]),
         },
         "graphics": {
@@ -960,6 +1033,7 @@ fn write_native_bin(rs: &[crate::hwinfo::Reading], path: &PathBuf) -> Option<Sys
             "utilization_list": gpu_l,
             "powerDraw_list": gpu_p,
             "fanSpeed_list": gpu_f,
+            "clock_list": gpu_ck,
             "name_list": names(gpu_names.into_iter().map(|(_, n)| n).collect()),
         },
         "memLayout": {
@@ -1229,5 +1303,48 @@ impl Drop for SensorFeed {
             // (mirrors official app behaviour).
             let _ = c.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::hwinfo::{Reading, LOC_CPU, LOC_GPU, TY_CLOCK, TY_USAGE};
+
+    fn clock(loc: u32, sensor: &str, name: &str, value: f64) -> Reading {
+        Reading {
+            loc,
+            ty: if loc == LOC_CPU || loc == LOC_GPU {
+                TY_CLOCK
+            } else {
+                TY_USAGE
+            },
+            subtype: 0,
+            sensor_name: sensor.into(),
+            name: name.into(),
+            value,
+            units: "MHz".into(),
+        }
+    }
+
+    /// The bin schema must round-trip clock lists end-to-end, and the
+    /// auto-picks must land on the discrete GPU's core/memory clocks —
+    /// even though EVERY discrete entry carries the `checked` flag.
+    #[test]
+    fn clock_schema_roundtrip() {
+        let rs = vec![
+            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 0 Clock", 4700.0),
+            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 0 Effective Clock", 4650.0),
+            clock(LOC_GPU, "AMD Radeon", "GPU Core Clock", 800.0),
+            clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Core Clock", 2625.0),
+            clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Memory Clock", 1750.0),
+        ];
+        let path = std::env::temp_dir().join("ocydash_schema_test.bin");
+        let s = super::write_native_bin(&rs, &path).expect("bin write+parse");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(s.gpu_core_clock, 2625.0, "discrete core clock wins");
+        assert_eq!(s.gpu_mem_clock, 1750.0, "discrete memory clock wins");
+        assert_eq!(s.cpu_clock, 4650.0, "effective clock preferred");
+        assert_eq!(s.gpu_clocks.len(), 3, "all gpu clock entries kept");
+        assert_eq!(s.cpu_clocks.len(), 2, "all cpu clock entries kept");
     }
 }

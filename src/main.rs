@@ -30,6 +30,7 @@ mod render;
 mod sensors;
 mod startup;
 mod theme;
+mod vram;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

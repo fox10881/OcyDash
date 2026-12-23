@@ -34,6 +34,7 @@ const ORD_VALUE: u32 = 906;
 pub const TY_TEMP: u32 = 1;
 pub const TY_FAN: u32 = 3;
 pub const TY_POWER: u32 = 5;
+pub const TY_CLOCK: u32 = 6;
 pub const TY_USAGE: u32 = 7;
 pub const TY_OTHER: u32 = 8;
 
@@ -135,12 +136,12 @@ fn cstr(b: &[u8]) -> String {
 fn keep(loc: u32, ty: u32, name: &str) -> bool {
     match loc {
         LOC_CPU => {
-            matches!(ty, TY_TEMP | TY_POWER | TY_USAGE | TY_FAN)
+            matches!(ty, TY_TEMP | TY_POWER | TY_USAGE | TY_FAN | TY_CLOCK)
                 // C-state residencies + per-thread Utility duplicates —
                 // the utilization list only needs the real usage entries
                 && !name.contains("Residency")
         }
-        LOC_GPU => matches!(ty, TY_TEMP | TY_FAN | TY_POWER | TY_USAGE),
+        LOC_GPU => matches!(ty, TY_TEMP | TY_FAN | TY_POWER | TY_USAGE | TY_CLOCK),
         LOC_MOBO => matches!(ty, TY_TEMP | TY_FAN),
         LOC_COOLER => ty == TY_FAN,
         LOC_SYSTEM => ty == TY_OTHER && name.starts_with("Physical Memory"),
@@ -158,12 +159,16 @@ fn is_hot(loc: u32, name: &str) -> bool {
                 || name.contains("CCD1")
                 || name.contains("Total CPU Usage")
                 || name.contains("Package Power")
+                // core/effective/fabric clocks — they ride on the CPU
+                // sensor's existing hot poll, so freshness is free
+                || name.contains("Clock")
         }
         LOC_GPU => {
             name == "GPU Temperature"
                 || name == "GPU Utilization"
                 || name == "GPU Power"
                 || name == "GPU Fan1"
+                || name.contains("Clock")
         }
         LOC_MOBO => name == "CPU" || name == "System 2",
         // cooler fans + the 3 memory readings surviving keep()
@@ -238,7 +243,7 @@ impl Hwinfo {
             for i in 0..n.min(32) {
                 read(i);
                 let mut any = false;
-                for ty in [TY_TEMP, TY_FAN, TY_POWER, TY_USAGE, TY_OTHER] {
+                for ty in [TY_TEMP, TY_FAN, TY_POWER, TY_CLOCK, TY_USAGE, TY_OTHER] {
                     for idx in 0..128 {
                         let mut r = MaybeUninit::<SensorReadResult>::zeroed().assume_init();
                         if !(value(ty, i, idx, &mut r as *mut _ as *mut c_void) && r.is_valid != 0)
