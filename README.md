@@ -67,13 +67,21 @@ It stays honest because OcyDash is built as a **dual-mode architecture**:
 - **Dynamic Progress Bars** — custom-rendered progress pills for
   CPU/GPU/RAM loads with **4-tier conditional fill colors**
   (`<25%` / `<50%` / `<75%` / `≥75%`), plus track, border and rounded-corner
-  customization.
+  customization. Switch any bar to a **ring gauge** (circular, clockwise
+  from 12 o'clock, supersampled anti-aliased) with shrink-to-fit center
+  labels, and memory bars can label themselves in real units —
+  `16.3 GB` or `16.3 / 32.0 GB` — instead of a bare percentage.
 - **Self-Contained Themes** — saving a theme automatically copies its
   background media (Images/GIFs/Videos) into the theme folder and cleans up
   orphans — share a folder, get a complete theme.
 - **Full Arabic Language Support** — proper RTL shaping, contextual letter
   forms and ligatures via `cosmic-text`. Type Arabic into any custom-text
   widget.
+- **Usage History Logging** — every sensor snapshot is appended to a daily
+  CSV (`%APPDATA%\ocydash\logs`, 7-day retention) at zero marginal cost:
+  the values are already in memory for the panel feed, so logging is one
+  ~100-byte write per 5s (~1.7 MB/day). Open in Excel, chart any column,
+  and audit exactly what your machine was doing while you were away.
 - **Run on Startup** — one checkbox registers a highest-privilege Task
   Scheduler logon task, so the elevated tray service starts silently with
   Windows — no UAC prompt at boot.
@@ -100,6 +108,48 @@ It stays honest because OcyDash is built as a **dual-mode architecture**:
 > logon). Everything needed ships in the installer — the bundled
 > `HWiNFO64.dll` feeds sensors directly via native FFI, and the vendor's
 > `SystemInfos.exe` helper remains only as a dormant fallback.
+
+## Theme Design Guide — the 50px readability floor
+
+The panel is a 3.5" 640×480 LCD, usually mounted inside a PC case and read
+from a chair away — **not** a phone held in your hand. Size your text for
+the distance you actually read it from:
+
+- **Below ~50px: effectively illegible** at arm's length or further.
+  Fine print is wasted pixels — drop the detail entirely rather than
+  shrinking it. If a value matters, it deserves ink you can read.
+- **50px: the minimum** for anything you glance at (secondary stats).
+- **80px+: the sweet spot** for primary values (temperatures, the one
+  number you check most). At 80px a reading is legible across the room.
+
+Practical consequences, learned by iteration:
+
+- **Fewer, bigger elements.** You cannot fit twelve readable widgets on
+  640×480 — you can fit five or six. Pick what you actually monitor and
+  delete the rest; an unreadable widget is noise, not information.
+- **Ring gauges carry load readings well** — the arc itself is readable
+  shape language even when you squint, and the center label stays big
+  because the ring is one compact element instead of a wide bar.
+- **Bars need height for their labels** — the in-bar text is capped at
+  `h - 8`, so a 50px label wants a ~60px-tall bar.
+- **Contrast beats decoration** — bright saturated ink on a near-black
+  background reads further than any clever color scheme.
+- Clock, fan RPM and clock-rate widgets are the first casualties of the
+  floor — include them only if you genuinely read them.
+
+### Iterate on designs without touching the panel
+
+```sh
+python tools\gen_themes.py --render    # regenerate + render template themes
+cargo run --example render_theme -- theme.json out.jpg
+```
+
+`examples/render_theme` draws any theme JSON through the **exact production
+pipeline** (same shaping, same bars/rings, same JPEG encoder) into a JPEG —
+what you see is pixel-identical to what the panel gets. `tools/gen_themes.py`
+builds the bundled template themes (`sentinel` / `dashline` / `vitals`,
+all designed to the 50px floor); `--install` copies them into the live
+themes folder, which the service hot-reloads in about a second.
 
 ## Build from Source
 
