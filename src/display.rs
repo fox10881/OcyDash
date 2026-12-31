@@ -19,6 +19,9 @@ pub const BAUD: u32 = 2_000_000;
 const KEEPALIVE: Duration = Duration::from_millis(1500);
 const RECONNECT: Duration = Duration::from_millis(1500);
 
+type FrameSlot = Arc<(Mutex<Option<(Instant, Vec<u8>)>>, Condvar)>;
+type PendingLive = Arc<Mutex<Option<Instant>>>;
+
 #[derive(Default, Clone)]
 pub struct EngineStats {
     pub connected: bool,
@@ -30,7 +33,7 @@ pub struct EngineStats {
 
 #[derive(Clone)]
 pub struct EngineHandle {
-    slot: Arc<(Mutex<Option<Vec<u8>>>, Condvar)>,
+    slot: FrameSlot,
     pub stats: Arc<Mutex<EngineStats>>,
     stop: Arc<AtomicBool>,
 }
@@ -39,7 +42,7 @@ impl EngineHandle {
     /// Queue a pre-encoded JPEG frame (latest wins; slow frames are dropped).
     pub fn push_frame(&self, jpeg: Vec<u8>) {
         let (m, cv) = &*self.slot;
-        *m.lock().unwrap() = Some(jpeg);
+        *m.lock().unwrap() = Some((Instant::now(), jpeg));
         cv.notify_one();
     }
 
@@ -78,7 +81,12 @@ fn open_port(path: &str) -> std::io::Result<Box<dyn SerialPort>> {
     Ok(port)
 }
 
-fn reader_thread(mut port: Box<dyn SerialPort>, stop: Arc<AtomicBool>) {
+fn reader_thread(
+    mut port: Box<dyn SerialPort>,
+    stop: Arc<AtomicBool>,
+    pending: PendingLive,
+    metrics: Metrics,
+) {
     std::thread::spawn(move || {
         let mut parser = FrameParser::new();
         let mut responses = Vec::new();
@@ -88,6 +96,7 @@ fn reader_thread(mut port: Box<dyn SerialPort>, stop: Arc<AtomicBool>) {
         // spinning forever — a leaked reader keeps its cloned COM handle
         // open and blocks the engine's next reconnect attempt
         let mut dead = 0u32;
+        let mut reported_live = false;
         while !stop.load(Ordering::Relaxed) {
             match port.read(&mut buf) {
                 Ok(n) if n > 0 => {
@@ -95,6 +104,16 @@ fn reader_thread(mut port: Box<dyn SerialPort>, stop: Arc<AtomicBool>) {
                     parser.push(&buf[..n], &mut responses);
                     for r in responses.drain(..) {
                         let Response::Frame { key, payload } = r;
+                        if key == KEY_LIVE && payload.len() == 1 {
+                            if let Some(start) = pending.lock().unwrap().take() {
+                                let _ =
+                                    metrics.try_send(Reading::Reply(start.elapsed(), payload[0]));
+                            }
+                        }
+                        if key == KEY_LIVE && !reported_live && payload.len() == 1 {
+                            log(&format!("live response status 0x{:02X}", payload[0]));
+                            reported_live = true;
+                        }
                         match std::str::from_utf8(&payload) {
                             Ok(t) if t.starts_with('{') => {
                                 eprintln!("[dev <-] key=0x{key:02X} {t}")
@@ -123,7 +142,7 @@ fn reader_thread(mut port: Box<dyn SerialPort>, stop: Arc<AtomicBool>) {
 
 /// Start the engine on a background thread. Reconnects forever on errors.
 pub fn start(port_name: Option<String>, stop: Arc<AtomicBool>) -> EngineHandle {
-    let slot = Arc::new((Mutex::new(Option::<Vec<u8>>::None), Condvar::new()));
+    let slot = Arc::new((Mutex::new(None), Condvar::new()));
     let stats = Arc::new(Mutex::new(EngineStats::default()));
     let handle = EngineHandle {
         slot: slot.clone(),
@@ -136,10 +155,28 @@ pub fn start(port_name: Option<String>, stop: Arc<AtomicBool>) -> EngineHandle {
 
 fn engine_loop(
     mut port_name: Option<String>,
-    slot: Arc<(Mutex<Option<Vec<u8>>>, Condvar)>,
+    slot: FrameSlot,
     stats: Arc<Mutex<EngineStats>>,
     stop: Arc<AtomicBool>,
 ) {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    // The pseudo-handle refers only to this serial writer and needs no close.
+    let writer = unsafe { GetCurrentThread() };
+    if unsafe { SetThreadPriority(writer, THREAD_PRIORITY_ABOVE_NORMAL) } == 0 {
+        log(&format!(
+            "writer priority failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    } else {
+        log(&format!("writer priority={} (Above Normal)", unsafe {
+            GetThreadPriority(writer)
+        }));
+    }
+    let metrics = start_metrics();
+    let mut pending = PendingLive::default();
+    let mut previous_frame: Option<Instant> = None;
     let mut port: Option<Box<dyn SerialPort>> = None;
     let mut last_keepalive = Instant::now() - KEEPALIVE;
 
@@ -150,8 +187,10 @@ fn engine_loop(
             match name.as_deref().map(open_port) {
                 Some(Ok(p)) => {
                     let mut p = p;
+                    pending = PendingLive::default();
+                    previous_frame = None;
                     if let Ok(rx) = p.try_clone() {
-                        reader_thread(rx, stop.clone());
+                        reader_thread(rx, stop.clone(), pending.clone(), metrics.clone());
                     }
                     handshake(&mut *p);
                     port = Some(p);
@@ -161,8 +200,9 @@ fn engine_loop(
                         st.connected = true;
                         st.port = port_name.clone().unwrap_or_default();
                         st.last_err.clear();
-                        eprintln!("[engine] connected {}", st.port);
+                        log(&format!("connected {}", st.port));
                     }
+                    *pending.lock().unwrap() = Some(Instant::now());
                     let _ = port.as_mut().unwrap().write_all(&cmd_frame(KEY_LIVE, &[]));
                     last_keepalive = Instant::now();
                 }
@@ -189,17 +229,28 @@ fn engine_loop(
 
         let p = port.as_mut().unwrap();
         let mut failed = false;
-        if let Some(jpeg) = frame {
+        if let Some((queued, jpeg)) = frame {
+            let queue = queued.elapsed();
             let n = jpeg.len();
             let frame = jpeg_frame(&jpeg);
+            let start = Instant::now();
             if p.write_all(&frame).and_then(|_| p.flush()).is_err() {
                 failed = true;
             } else {
+                let now = Instant::now();
+                let gap = previous_frame
+                    .replace(now)
+                    .map(|t| now - t)
+                    .unwrap_or_default();
+                let _ = metrics.try_send(Reading::Frame(queue, now - start, gap));
                 let mut st = stats.lock().unwrap();
                 st.frames_sent += 1;
                 st.last_jpeg_bytes = n;
             }
         } else if last_keepalive.elapsed() >= KEEPALIVE {
+            let start = Instant::now();
+            let unanswered = pending.lock().unwrap().replace(start).is_some();
+            let _ = metrics.try_send(Reading::Live(start - last_keepalive, unanswered));
             if p.write_all(&cmd_frame(KEY_LIVE, &[]))
                 .and_then(|_| p.flush())
                 .is_err()
@@ -213,7 +264,7 @@ fn engine_loop(
         }
 
         if failed {
-            eprintln!("[engine] write failed — reconnecting");
+            log("write failed — reconnecting");
             stats.lock().unwrap().connected = false;
             stats.lock().unwrap().last_err = "write failed".into();
             port = None;
@@ -236,4 +287,78 @@ fn handshake(port: &mut dyn SerialPort) {
     let _ = port.write_all(&cmd_frame(KEY_MOTION_TIMEOUT, &[1, 250]));
     let _ = port.write_all(&cmd_frame(KEY_RT_PLAY_TIMEOUT, &[5]));
     let _ = port.flush();
+}
+
+fn log(message: &str) {
+    crate::sensors::slog(&format!(
+        "display {} {message}",
+        chrono::Local::now().date_naive()
+    ));
+}
+
+type Metrics = std::sync::mpsc::SyncSender<Reading>;
+
+enum Reading {
+    Frame(Duration, Duration, Duration),
+    Live(Duration, bool),
+    Reply(Duration, u8),
+}
+
+// Keep disk I/O off the serial writer. Under overload drop telemetry, never block USB.
+// A frame gap includes intentionally unchanged content, not just scheduling delay.
+fn start_metrics() -> Metrics {
+    let (tx, rx) = std::sync::mpsc::sync_channel(256);
+    std::thread::spawn(move || {
+        let mut since = Instant::now();
+        let mut last_warning = since - Duration::from_secs(2);
+        let mut peak = [0u128; 5];
+        let (mut frames, mut replies, mut unanswered) = (0u64, 0u64, 0u64);
+        for reading in rx {
+            let mut warning = None;
+            match reading {
+                Reading::Frame(queue, write, gap) => {
+                    frames += 1;
+                    let (q, w, g) = (queue.as_millis(), write.as_millis(), gap.as_millis());
+                    peak[0] = peak[0].max(q);
+                    peak[1] = peak[1].max(w);
+                    peak[2] = peak[2].max(g);
+                    if q >= 100 || w >= 50 || g >= 2500 {
+                        warning = Some(format!("frame queue={q}ms write={w}ms gap={g}ms"));
+                    }
+                }
+                Reading::Live(interval, missing) => {
+                    unanswered += u64::from(missing);
+                    let late = interval.saturating_sub(KEEPALIVE).as_millis();
+                    peak[3] = peak[3].max(late);
+                    if late >= 100 || missing {
+                        warning = Some(format!("live late={late}ms prior_reply_missing={missing}"));
+                    }
+                }
+                Reading::Reply(elapsed, status) => {
+                    replies += 1;
+                    let ms = elapsed.as_millis();
+                    peak[4] = peak[4].max(ms);
+                    if ms >= 100 || status != 0 || replies == 1 && frames == 0 {
+                        warning = Some(format!("live reply={ms}ms status=0x{status:02X}"));
+                    }
+                }
+            }
+            if let Some(message) = warning
+                && last_warning.elapsed() >= Duration::from_secs(2)
+            {
+                log(&message);
+                last_warning = Instant::now();
+            }
+            if since.elapsed() >= Duration::from_secs(30) {
+                let [q, w, g, l, r] = peak;
+                log(&format!(
+                    "frames={frames} live_replies={replies} unanswered={unanswered} max_ms queue={q} write={w} frame_gap={g} live_late={l} reply={r}"
+                ));
+                since = Instant::now();
+                peak = [0; 5];
+                (frames, replies, unanswered) = (0, 0, 0);
+            }
+        }
+    });
+    tx
 }
