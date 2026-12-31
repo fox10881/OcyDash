@@ -1,7 +1,8 @@
 target/
 tools/asar_out/
-tools/__pycache__/
+__pycache__/
 *.jpg
+!assets/themes/*.jpg
 
 # build outputs & bundled binaries (see README for how to fetch)
 dist/

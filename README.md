@@ -109,6 +109,41 @@ It stays honest because OcyDash is built as a **dual-mode architecture**:
 > `HWiNFO64.dll` feeds sensors directly via native FFI, and the vendor's
 > `SystemInfos.exe` helper remains only as a dormant fallback.
 
+## Theme gallery
+
+OcyDash 1.6.1 keeps the L24 JPEG stream at 4:2:0 at every quality setting.
+On older builds, set JPEG quality to 85 if the display shows a cropped
+checkerboard while the editor looks normal. The gallery defaults to 85.
+
+Open **Theme gallery** in the editor sidebar. **All themes** lists saved
+layouts and any originals you have yet to save. Search by name or scroll
+through the previews. Opening a saved layout reuses that file. **Originals**
+keeps the six factory designs available as fresh editable copies.
+
+The gallery rescans the folder each time it opens. Saved previews use a
+snapshot of the sensors, the first frame of a GIF and a plain background
+for video layouts. Originals use sample readings. Applying an original
+preserves landscape rotation and switches a portrait layout to 0°.
+
+| Design | Main readings |
+| --- | --- |
+| Nafud | Arabic labels, clock, CPU and GPU temperatures, CPU, GPU and RAM load bars |
+| Ronin | CPU and GPU temperatures and loads, RAM usage |
+| Midnight | Clock, temperatures and segmented load bars |
+| Helix | Dual load gauges, temperatures, RAM and VRAM |
+| Orbit | Temperatures and four utilization rings |
+| Apex | Temperatures, power, loads, clock and memory |
+
+The six originals use four fill colors per indicator. CPU, GPU, RAM and VRAM
+loads each change color independently at 25%, 50% and 75%. Temperature
+readings do not control the bars. Edit the four swatches in **Inspector →
+Progress bar** to customize a palette.
+
+Use the Inspector to change typeface, shadow, clock seconds and bar labels.
+**Fit text inside box** keeps neighboring readings in place when a value
+gains a digit. Existing themes keep their original defaults. Use the 1.6
+service and editor together for segmented bars and the new text styles.
+
 ## Theme Design Guide — the 50px readability floor
 
 The panel is a 3.5" 640×480 LCD, usually mounted inside a PC case and read
@@ -142,11 +177,19 @@ Practical consequences, learned by iteration:
 ```sh
 python tools\gen_themes.py --render    # regenerate + render template themes
 cargo run --example render_theme -- theme.json out.jpg
+cargo run --example render_theme -- assets/themes/Helix.json preview.jpg full
+cargo run --example render_theme -- assets/themes/Helix.json preview.jpg load=75
+cargo test --release --example render_theme
 ```
 
 `examples/render_theme` draws any theme JSON through the **exact production
 pipeline** (same shaping, same bars/rings, same JPEG encoder) into a JPEG —
-what you see is pixel-identical to what the panel gets. `tools/gen_themes.py`
+the preview uses the theme's JPEG quality before device rotation.
+Use `full` or `dead` as the last argument to test high readings or a lost
+sensor feed. The gallery templates in `assets/themes` use sibling PNGs.
+Regenerate their matching JPEGs with the default sample after editing.
+The gallery creates absolute paths for the installed copies.
+`tools/gen_themes.py`
 builds the bundled template themes (`sentinel` / `dashline` / `vitals`,
 all designed to the 50px floor); `--install` copies them into the live
 themes folder, which the service hot-reloads in about a second.

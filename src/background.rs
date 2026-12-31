@@ -68,6 +68,34 @@ pub struct BgEngine {
 }
 
 impl BgEngine {
+    /// A gallery tile needs only the first image, even for large animations.
+    /// Browsing an unselected video must not start a streaming ffmpeg process.
+    pub fn set_preview(&mut self, cfg: &Background) -> Result<(), String> {
+        match cfg {
+            Background::Color { color } => self.src = Some(Bg::Color(*color)),
+            Background::Image { path } => {
+                let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?;
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(8192);
+                limits.max_image_height = Some(8192);
+                limits.max_alloc = Some(128 * 1024 * 1024);
+                reader.limits(limits);
+                let img = reader.decode().map_err(|e| e.to_string())?;
+                // Bound the intermediate resized image for extremely narrow strips.
+                let (w, h) = (img.width(), img.height());
+                if w == 0 || h == 0 || w.max(h) > 32 * w.min(h) {
+                    return Err("Image dimensions outside preview limits".into());
+                }
+                let frame = cover_resize(&img, self.w, self.h);
+                self.src = Some(Bg::Static {
+                    rgba: frame.into_rgba8().into_raw(),
+                });
+            }
+            Background::Video { .. } => self.src = Some(Bg::Color([12, 16, 24])),
+        }
+        Ok(())
+    }
+
     pub fn new(w: usize, h: usize) -> Self {
         Self {
             w,

@@ -11,12 +11,12 @@
 use cosmic_text::{
     Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Wrap,
 };
-use jpeg_encoder::{ColorType, Encoder};
+use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 
 use crate::background::BgEngine;
 use crate::protocol::JPEG_MAX_KB;
 use crate::sensors::SysSample;
-use crate::theme::{Align, Theme};
+use crate::theme::{Align, BarShape, Theme, Typeface, Widget};
 
 #[derive(Clone, Copy)]
 pub struct Rgba(pub u8, pub u8, pub u8);
@@ -51,6 +51,10 @@ fn build_font_system() -> FontSystem {
     const FONTS: &[&str] = &[
         r"C:\Windows\Fonts\segoeui.ttf",
         r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\segoeuil.ttf",
+        r"C:\Windows\Fonts\consolab.ttf",
+        r"C:\Windows\Fonts\impact.ttf",
+        r"C:\Windows\Fonts\georgia.ttf",
         r"C:\Windows\Fonts\tahoma.ttf",
         r"C:\Windows\Fonts\tahomabd.ttf",
         r"C:\Windows\Fonts\arial.ttf",
@@ -100,7 +104,16 @@ impl Renderer {
     }
 
     /// Shape `txt` at `px` and compute real ink bounds + glyph placements.
-    fn layout(&mut self, txt: &str, px: f32) -> TextLayout {
+    fn layout(&mut self, txt: &str, px: f32, face: Typeface) -> TextLayout {
+        use cosmic_text::Weight;
+        let (family, weight) = match face {
+            Typeface::Regular => (Family::SansSerif, Weight::NORMAL),
+            Typeface::Bold => (Family::SansSerif, Weight::BOLD),
+            Typeface::Light => (Family::SansSerif, Weight::LIGHT),
+            Typeface::Mono => (Family::Name("Consolas"), Weight::BOLD),
+            Typeface::Condensed => (Family::Name("Impact"), Weight::NORMAL),
+            Typeface::Serif => (Family::Name("Georgia"), Weight::NORMAL),
+        };
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(px, px * 1.2));
         {
             let mut b = buffer.borrow_with(&mut self.font_system);
@@ -108,7 +121,7 @@ impl Renderer {
             b.set_wrap(Wrap::None);
             b.set_text(
                 txt,
-                &Attrs::new().family(Family::SansSerif),
+                &Attrs::new().family(family).weight(weight),
                 Shaping::Advanced,
                 None,
             );
@@ -154,9 +167,22 @@ impl Renderer {
     }
 
     /// Ink size (w,h) of `s` at `px` — used to scale font to a resized box.
-    pub fn text_size(&mut self, s: &str, px: f32) -> (f32, f32) {
-        let l = self.layout(s, px);
+    pub fn text_size(&mut self, s: &str, px: f32, face: Typeface) -> (f32, f32) {
+        let l = self.layout(s, px, face);
         (l.tw, l.th)
+    }
+
+    // Scale from actual ink bounds. Whole-pixel steps keep the glyph cache
+    // bounded when readings change, including during long headless runs.
+    fn fitted(&mut self, text: &str, w: &Widget, width: f32, height: f32) -> TextLayout {
+        let mut px = w.font_size.max(6.0);
+        let mut lay = self.layout(text, px, w.typeface);
+        while (lay.tw > width || lay.th > height) && px > 6.0 {
+            let ratio = (width / lay.tw.max(1.0)).min(height / lay.th.max(1.0));
+            px = (px * ratio).floor().min(px - 1.0).max(6.0);
+            lay = self.layout(text, px, w.typeface);
+        }
+        lay
     }
 
     fn blit_glyph(&mut self, x: i32, y: i32, key: CacheKey, c: Rgba) {
@@ -358,7 +384,7 @@ impl Renderer {
         let cx = bx as f64 + bw as f64 / 2.0;
         let cy = by as f64 + bh as f64 / 2.0;
         let outer_r = bw.min(bh) as f64 / 2.0;
-        if outer_r < 8.0 {
+        if outer_r < 12.0 {
             return;
         }
         let thick = (outer_r * 0.18).clamp(5.0, outer_r * 0.45);
@@ -431,55 +457,111 @@ impl Renderer {
         if txt.is_empty() {
             return;
         }
-        let outer_r = (w.w.min(w.h) / 2.0).max(1.0);
+        let outer_r = w.w.min(w.h) / 2.0;
+        if outer_r < 12.0 {
+            return;
+        }
         let thick = (outer_r * 0.18).clamp(5.0, outer_r * 0.45);
         let inner_d = (outer_r - thick) * 2.0;
         let max_w = inner_d * 0.8;
-        let max_h = inner_d * 0.5;
-        let mut px = w.font_size.max(6.0);
-        let mut lay = self.layout(&txt, px);
-        for _ in 0..6 {
-            if (lay.tw <= max_w && lay.th <= max_h) || px <= 7.0 {
-                break;
+        let cx = w.x + w.w / 2.0;
+        let cy = w.y + w.h / 2.0;
+        let ink = Rgba(w.color[0], w.color[1], w.color[2]);
+
+        // real+total ("16.3 / 31.2 GB") stacks into two lines inside the
+        // ring — the split leaves each line short, so both render FAR
+        // bigger than the side-by-side form ever could in the same disc.
+        if let Some((used, total)) = txt.split_once(" / ") {
+            let max_h = inner_d * 0.66;
+            let gap_ratio = 0.10;
+            let sub_ratio = 0.62;
+            let mut px = w.font_size.max(6.0);
+            let (mut lay1, mut lay2, mut gap);
+            loop {
+                lay1 = self.layout(used, px, w.typeface);
+                lay2 = self.layout(total, px * sub_ratio, w.typeface);
+                gap = px * gap_ratio;
+                let block_h = lay1.th + gap + lay2.th;
+                let wide = lay1.tw.max(lay2.tw);
+                if (wide <= max_w && block_h <= max_h) || px <= 7.0 {
+                    break;
+                }
+                let ratio = (max_w / wide.max(1.0)).min(max_h / block_h.max(1.0));
+                px = (px * ratio).floor().min(px - 1.0).max(6.0);
             }
-            px *= 0.85;
-            lay = self.layout(&txt, px);
+            if !lay1.glyphs.is_empty() {
+                let block_h = lay1.th + gap + lay2.th;
+                let top = cy - block_h / 2.0;
+                let y1 = top - lay1.min_y;
+                let y2 = top + lay1.th + gap - lay2.min_y;
+                for (lay, oy) in [(&lay1, y1), (&lay2, y2)] {
+                    let ox = cx - lay.tw / 2.0 - lay.min_x;
+                    if w.shadow {
+                        self.draw_layout(lay, ox + 1.0, oy + 1.0, Rgba(0, 0, 0));
+                    }
+                    self.draw_layout(lay, ox, oy, ink);
+                }
+            }
+            return;
         }
+
+        let max_h = inner_d * 0.5;
+        let lay = self.fitted(&txt, w, max_w, max_h);
         if !lay.glyphs.is_empty() {
-            let cx = w.x + w.w / 2.0;
-            let cy = w.y + w.h / 2.0;
             let ox = cx - lay.tw / 2.0 - lay.min_x;
             let oy = cy - lay.th / 2.0 - lay.min_y;
-            self.draw_layout(&lay, ox + 1.0, oy + 1.0, Rgba(0, 0, 0));
-            self.draw_layout(&lay, ox, oy, Rgba(w.color[0], w.color[1], w.color[2]));
+            if w.shadow {
+                self.draw_layout(&lay, ox + 1.0, oy + 1.0, Rgba(0, 0, 0));
+            }
+            self.draw_layout(&lay, ox, oy, ink);
         }
     }
 
     /// Progress bar widget: bar + centered % text.
     fn draw_bar(&mut self, w: &crate::theme::Widget, frac: f64, s: &SysSample, now: f64) {
-        if w.bar_shape == crate::theme::BarShape::Ring {
+        if w.bar_shape == BarShape::Ring {
             return self.draw_ring_bar(w, frac, s, now);
         }
         let fill = w.bar_color(frac);
-        self.draw_progress_bar(
-            w.x as i32,
-            w.y as i32,
-            w.w as i32,
-            w.h as i32,
-            frac,
-            Rgba(w.bar_border[0], w.bar_border[1], w.bar_border[2]),
-            Rgba(w.bar_bg[0], w.bar_bg[1], w.bar_bg[2]),
-            Rgba(fill[0], fill[1], fill[2]),
-            w.bar_rounded,
-        );
+        let fill = Rgba(fill[0], fill[1], fill[2]);
+        let bg = Rgba(w.bar_bg[0], w.bar_bg[1], w.bar_bg[2]);
+        let (x, y, width, height) = (w.x as i32, w.y as i32, w.w as i32, w.h as i32);
+        if w.bar_shape == BarShape::Segments {
+            let count = (width / 11).clamp(1, 64);
+            let gap = if count > 1 { 3 } else { 0 };
+            let lit = (frac * count as f64).round() as i32;
+            for i in 0..count {
+                let start = (width + gap) * i / count;
+                let end = (width + gap) * (i + 1) / count - gap;
+                let color = if i < lit { fill } else { bg };
+                self.fill_rounded(x + start, y, end - start, height, 0, color);
+            }
+        } else {
+            self.draw_progress_bar(
+                x,
+                y,
+                width,
+                height,
+                frac,
+                Rgba(w.bar_border[0], w.bar_border[1], w.bar_border[2]),
+                bg,
+                fill,
+                w.bar_rounded,
+            );
+        }
         // % / real-value text centered in the bar, capped to bar height
         let txt = w.bar_text(s, now);
+        if txt.is_empty() {
+            return;
+        }
         let px = w.font_size.min((w.h as i32 - 8).max(6) as f32).max(6.0);
-        let lay = self.layout(&txt, px);
+        let lay = self.layout(&txt, px, w.typeface);
         if !lay.glyphs.is_empty() {
             let ox = w.x + (w.w - lay.tw) / 2.0 - lay.min_x;
             let oy = w.y + (w.h - lay.th) / 2.0 - lay.min_y;
-            self.draw_layout(&lay, ox + 1.0, oy + 1.0, Rgba(0, 0, 0));
+            if w.shadow {
+                self.draw_layout(&lay, ox + 1.0, oy + 1.0, Rgba(0, 0, 0));
+            }
             self.draw_layout(&lay, ox, oy, Rgba(w.color[0], w.color[1], w.color[2]));
         }
     }
@@ -530,14 +612,20 @@ impl Renderer {
             if txt.is_empty() {
                 continue;
             }
-            let px = w.font_size.max(6.0);
-            let lay = self.layout(&txt, px);
+            let lay = if w.fit_text {
+                self.fitted(&txt, w, w.w, w.h)
+            } else {
+                self.layout(&txt, w.font_size.max(6.0), w.typeface)
+            };
             if lay.glyphs.is_empty() {
                 continue;
             }
             // effective box = stored box grown to fit the text ink (never shrink)
-            let bw = w.w.max(lay.tw + PAD_X);
-            let bh = w.h.max(lay.th + PAD_Y);
+            let (bw, bh) = if w.fit_text {
+                (w.w, w.h)
+            } else {
+                (w.w.max(lay.tw + PAD_X), w.h.max(lay.th + PAD_Y))
+            };
             if bw > w.w || bh > w.h {
                 grows.push((w.id, bw, bh));
             }
@@ -549,7 +637,9 @@ impl Renderer {
             };
             let oy = w.y + (bh - lay.th) / 2.0 - lay.min_y;
             // subtle dark halo for readability over bright bgs
-            self.draw_layout(&lay, ox + 2.0, oy + 2.0, Rgba(0, 0, 0));
+            if w.shadow {
+                self.draw_layout(&lay, ox + 2.0, oy + 2.0, Rgba(0, 0, 0));
+            }
             self.draw_layout(&lay, ox, oy, Rgba(w.color[0], w.color[1], w.color[2]));
         }
         grows
@@ -583,7 +673,7 @@ impl Renderer {
 
     /// Encode px buffer as JPEG into `out` (caller-owned, reused across
     /// frames — no per-frame alloc). Auto-drops quality under the cap.
-    /// Returns false when encoding failed entirely.
+    /// Never hand the serial engine an oversized or partially encoded frame.
     pub fn encode_jpeg(
         &self,
         quality: u8,
@@ -592,21 +682,29 @@ impl Renderer {
         h: usize,
         out: &mut Vec<u8>,
     ) -> bool {
-        let mut q = quality;
+        let mut q = quality.clamp(1, 100);
         loop {
             out.clear();
-            let enc = Encoder::new(&mut *out, q);
+            let mut enc = Encoder::new(&mut *out, q);
+            // jpeg-encoder defaults to 4:4:4 at Q >= 90. The L24 displayed
+            // a cropped checkerboard for those frames. Keep the same 2x2
+            // sampling used by the working Q85 stream, even on retries.
+            enc.set_sampling_factor(SamplingFactor::F_2_2);
             if enc
                 .encode(buf, w as u16, h as u16, ColorType::Rgba)
                 .is_err()
             {
                 break;
             }
-            if out.len() <= JPEG_MAX_KB * 1024 || q <= 40 {
+            if out.len() <= JPEG_MAX_KB * 1024 {
                 return true;
             }
-            q = q.saturating_sub(5).max(40);
+            if q == 1 {
+                break;
+            }
+            q = q.saturating_sub(5).max(1);
         }
+        out.clear();
         false
     }
 }

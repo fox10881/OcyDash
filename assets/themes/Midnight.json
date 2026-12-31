@@ -1,0 +1,183 @@
+{
+  "name": "Midnight",
+  "rotation": 180,
+  "jpeg_quality": 85,
+  "background": {
+    "type": "image",
+    "path": "Midnight.png"
+  },
+  "widgets": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "Clock"
+      },
+      "x": 30,
+      "y": 25,
+      "w": 311,
+      "h": 109,
+      "font_size": 119,
+      "typeface": "Condensed",
+      "color": [246, 239, 255],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true,
+      "clock_seconds": false
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "CustomText",
+        "text": "CPU"
+      },
+      "x": 26,
+      "y": 394,
+      "w": 63,
+      "h": 43,
+      "font_size": 27,
+      "typeface": "Bold",
+      "color": [185, 168, 255],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "CpuTemp"
+      },
+      "x": 91,
+      "y": 383,
+      "w": 120,
+      "h": 61,
+      "font_size": 58,
+      "typeface": "Condensed",
+      "color": [255, 255, 255],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 223,
+      "y": 394,
+      "w": 85,
+      "h": 43,
+      "font_size": 39,
+      "typeface": "Condensed",
+      "color": [185, 168, 255],
+      "align": "Right",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 26,
+      "y": 448,
+      "w": 282,
+      "h": 12,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "segments",
+      "bar_label": false,
+      "bar_fill": [
+        [75, 248, 213],
+        [183, 160, 255],
+        [255, 102, 190],
+        [255, 57, 77]
+      ],
+      "bar_bg": [48, 38, 70],
+      "bar_border": [48, 38, 70],
+      "bar_rounded": false
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "CustomText",
+        "text": "GPU"
+      },
+      "x": 332,
+      "y": 394,
+      "w": 63,
+      "h": 43,
+      "font_size": 27,
+      "typeface": "Bold",
+      "color": [255, 103, 181],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "GpuTemp"
+      },
+      "x": 397,
+      "y": 383,
+      "w": 120,
+      "h": 61,
+      "font_size": 58,
+      "typeface": "Condensed",
+      "color": [255, 255, 255],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 529,
+      "y": 394,
+      "w": 85,
+      "h": 43,
+      "font_size": 39,
+      "typeface": "Condensed",
+      "color": [255, 103, 181],
+      "align": "Right",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 332,
+      "y": 448,
+      "w": 282,
+      "h": 12,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "segments",
+      "bar_label": false,
+      "bar_fill": [
+        [75, 248, 213],
+        [183, 160, 255],
+        [255, 102, 190],
+        [255, 57, 77]
+      ],
+      "bar_bg": [48, 38, 70],
+      "bar_border": [48, 38, 70],
+      "bar_rounded": false
+    }
+  ],
+  "next_id": 10
+}

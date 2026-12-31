@@ -165,13 +165,25 @@ pub enum Align {
 }
 
 /// Progress-bar geometry — `Linear` is the classic straight track,
-/// `Ring` a circular gauge filling clockwise from 12 o'clock.
+/// `Ring` fills clockwise from noon, `Segments` lights discrete blocks.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum BarShape {
     #[default]
     Linear,
     Ring,
+    Segments,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Typeface {
+    #[default]
+    Regular,
+    Bold,
+    Light,
+    Mono,
+    Condensed,
+    Serif,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -186,6 +198,15 @@ pub struct Widget {
     pub h: f32,
     #[serde(default = "df_font")]
     pub font_size: f32,
+    #[serde(default)]
+    pub typeface: Typeface,
+    #[serde(default = "df_true")]
+    pub shadow: bool,
+    /// Keep the box fixed as readings gain digits, shrinking the type if needed.
+    #[serde(default)]
+    pub fit_text: bool,
+    #[serde(default = "df_true")]
+    pub clock_seconds: bool,
     #[serde(default = "df_color")]
     pub color: [u8; 3],
     #[serde(default = "df_true")]
@@ -207,6 +228,8 @@ pub struct Widget {
     /// bar geometry — straight track or circular ring gauge
     #[serde(default)]
     pub bar_shape: BarShape,
+    #[serde(default = "df_true")]
+    pub bar_label: bool,
     #[serde(default = "df_bar_bg")]
     pub bar_bg: [u8; 3],
     /// 4-tier fill: [0] <25%, [1] <50%, [2] <75%, [3] >=75%. Deserializer
@@ -296,6 +319,10 @@ impl Widget {
             w,
             h,
             font_size,
+            typeface: Typeface::default(),
+            shadow: true,
+            fit_text: false,
+            clock_seconds: true,
             color: df_color(),
             visible: true,
             align: Align::Center,
@@ -304,6 +331,7 @@ impl Widget {
             text_override: String::new(),
             bar: false,
             bar_shape: BarShape::Linear,
+            bar_label: true,
             bar_bg: df_bar_bg(),
             bar_fill: df_bar_fills(),
             bar_border: df_bar_border(),
@@ -372,6 +400,9 @@ impl Widget {
     /// append the total ("16.3 / 32 GB"). Fill fraction is unaffected —
     /// it is inherently a percentage.
     pub fn bar_text(&self, s: &crate::sensors::SysSample, now_secs: f64) -> String {
+        if !self.bar_label {
+            return String::new();
+        }
         if !self.bar_real_value || !self.supports_bar_totals() {
             return self.text(s, now_secs);
         }
@@ -519,12 +550,20 @@ impl Widget {
                 )
             }
             WidgetKind::RamUsed => {
-                format!(
-                    "{:.*}{}",
-                    d,
-                    s.ram_used,
-                    if self.show_unit { " GB" } else { "" }
-                )
+                if self.bar_show_total {
+                    // field reuse: bar_show_total is meaningless on non-bar
+                    // widgets, so it doubles as the text widget's
+                    // "include total" flag — "16.3 / 31.2 GB"
+                    let unit = if self.show_unit { " GB" } else { "" };
+                    format!("{:.*} / {:.*}{}", d, s.ram_used, d, s.ram_total, unit)
+                } else {
+                    format!(
+                        "{:.*}{}",
+                        d,
+                        s.ram_used,
+                        if self.show_unit { " GB" } else { "" }
+                    )
+                }
             }
             WidgetKind::RamFree => {
                 format!(
@@ -543,12 +582,20 @@ impl Widget {
                 )
             }
             WidgetKind::GpuVramUsed => {
-                format!(
-                    "{:.*}{}",
-                    d,
-                    s.vram_used,
-                    if self.show_unit { " GB" } else { "" }
-                )
+                if self.bar_show_total {
+                    let unit = if self.show_unit { " GB" } else { "" };
+                    format!(
+                        "{:.*} / {:.*}{}",
+                        d, s.vram_used, d, s.vram_total, unit
+                    )
+                } else {
+                    format!(
+                        "{:.*}{}",
+                        d,
+                        s.vram_used,
+                        if self.show_unit { " GB" } else { "" }
+                    )
+                }
             }
             WidgetKind::GpuVramTotal => {
                 format!(
@@ -589,7 +636,12 @@ impl Widget {
             }
             WidgetKind::Clock => {
                 let t = now_secs as u64;
-                format!("{:02}:{:02}:{:02}", (t / 3600) % 24, (t / 60) % 60, t % 60)
+                let (h, m) = ((t / 3600) % 24, (t / 60) % 60);
+                if self.clock_seconds {
+                    format!("{h:02}:{m:02}:{:02}", t % 60)
+                } else {
+                    format!("{h:02}:{m:02}")
+                }
             }
             WidgetKind::CustomText { text } => text.clone(),
         }
@@ -650,8 +702,11 @@ pub fn list_themes() -> Vec<PathBuf> {
             rd.filter_map(|e| e.ok())
                 .map(|e| e.path())
                 .filter(|p| {
-                    p.extension().map(|x| x == "json").unwrap_or(false)
-                        && p.file_name().map(|n| n != "_last.json").unwrap_or(false)
+                    p.is_file()
+                        && p.extension()
+                            .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                        && p.file_stem()
+                            .is_some_and(|n| !n.eq_ignore_ascii_case("_last"))
                 })
                 .collect()
         })

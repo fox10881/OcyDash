@@ -1,0 +1,211 @@
+{
+  "name": "Nafud",
+  "rotation": 180,
+  "jpeg_quality": 85,
+  "background": {
+    "type": "image",
+    "path": "Nafud.png"
+  },
+  "widgets": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "Clock"
+      },
+      "x": 34,
+      "y": 33,
+      "w": 285,
+      "h": 102,
+      "font_size": 106,
+      "typeface": "Light",
+      "color": [255, 240, 204],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true,
+      "clock_seconds": false
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "CustomText",
+        "text": "النفود الكبير"
+      },
+      "x": 36,
+      "y": 148,
+      "w": 260,
+      "h": 45,
+      "font_size": 34,
+      "typeface": "Bold",
+      "color": [255, 211, 136],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "CustomText",
+        "text": "المعالج"
+      },
+      "x": 24,
+      "y": 360,
+      "w": 184,
+      "h": 36,
+      "font_size": 28,
+      "typeface": "Bold",
+      "color": [255, 209, 144],
+      "align": "Center",
+      "shadow": true,
+      "fit_text": true
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "CpuTemp"
+      },
+      "x": 24,
+      "y": 399,
+      "w": 184,
+      "h": 67,
+      "font_size": 62,
+      "typeface": "Bold",
+      "color": [255, 246, 218],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "CustomText",
+        "text": "الرسوميات"
+      },
+      "x": 228,
+      "y": 360,
+      "w": 184,
+      "h": 36,
+      "font_size": 28,
+      "typeface": "Bold",
+      "color": [255, 209, 144],
+      "align": "Center",
+      "shadow": true,
+      "fit_text": true
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "GpuTemp"
+      },
+      "x": 228,
+      "y": 399,
+      "w": 184,
+      "h": 67,
+      "font_size": 62,
+      "typeface": "Bold",
+      "color": [255, 246, 218],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "CustomText",
+        "text": "الذاكرة"
+      },
+      "x": 432,
+      "y": 360,
+      "w": 184,
+      "h": 36,
+      "font_size": 28,
+      "typeface": "Bold",
+      "color": [255, 209, 144],
+      "align": "Center",
+      "shadow": true,
+      "fit_text": true
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "RamLoad"
+      },
+      "x": 432,
+      "y": 399,
+      "w": 184,
+      "h": 67,
+      "font_size": 62,
+      "typeface": "Bold",
+      "color": [255, 246, 218],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 38,
+      "y": 463,
+      "w": 156,
+      "h": 9,
+      "bar": true,
+      "bar_shape": "linear",
+      "bar_label": false,
+      "bar_bg": [81, 49, 39],
+      "bar_border": [81, 49, 39],
+      "bar_rounded": true,
+      "bar_fill": [
+        [109, 225, 188],
+        [255, 211, 107],
+        [255, 145, 57],
+        [255, 73, 67]
+      ]
+    },
+    {
+      "id": 10,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 242,
+      "y": 463,
+      "w": 156,
+      "h": 9,
+      "bar": true,
+      "bar_shape": "linear",
+      "bar_label": false,
+      "bar_bg": [81, 49, 39],
+      "bar_border": [81, 49, 39],
+      "bar_rounded": true,
+      "bar_fill": [
+        [109, 225, 188],
+        [255, 211, 107],
+        [255, 145, 57],
+        [255, 73, 67]
+      ]
+    },
+    {
+      "id": 11,
+      "kind": {
+        "type": "RamLoad"
+      },
+      "x": 446,
+      "y": 463,
+      "w": 156,
+      "h": 9,
+      "bar": true,
+      "bar_shape": "linear",
+      "bar_label": false,
+      "bar_bg": [81, 49, 39],
+      "bar_border": [81, 49, 39],
+      "bar_rounded": true,
+      "bar_fill": [
+        [109, 225, 188],
+        [255, 211, 107],
+        [255, 145, 57],
+        [255, 73, 67]
+      ]
+    }
+  ],
+  "next_id": 12
+}

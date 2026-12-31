@@ -1,0 +1,290 @@
+{
+  "name": "Helix",
+  "rotation": 180,
+  "jpeg_quality": 85,
+  "background": {
+    "type": "image",
+    "path": "Helix.png"
+  },
+  "widgets": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 48,
+      "y": 64,
+      "w": 238,
+      "h": 238,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "ring",
+      "bar_label": false,
+      "bar_fill": [
+        [60, 233, 175],
+        [255, 219, 87],
+        [255, 147, 63],
+        [255, 65, 92]
+      ],
+      "bar_bg": [40, 52, 67],
+      "bar_border": [40, 52, 67],
+      "bar_rounded": false
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "CustomText",
+        "text": "CPU"
+      },
+      "x": 105,
+      "y": 104,
+      "w": 124,
+      "h": 34,
+      "font_size": 27,
+      "typeface": "Bold",
+      "color": [93, 234, 221],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "CpuTemp"
+      },
+      "x": 88,
+      "y": 150,
+      "w": 158,
+      "h": 65,
+      "font_size": 73,
+      "typeface": "Bold",
+      "color": [245, 248, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 107,
+      "y": 218,
+      "w": 120,
+      "h": 43,
+      "font_size": 43,
+      "typeface": "Mono",
+      "color": [93, 234, 221],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "CustomText",
+        "text": "RAM"
+      },
+      "x": 35,
+      "y": 373,
+      "w": 92,
+      "h": 42,
+      "font_size": 24,
+      "typeface": "Bold",
+      "color": [93, 234, 221],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "RamUsed"
+      },
+      "x": 127,
+      "y": 370,
+      "w": 172,
+      "h": 45,
+      "font_size": 42,
+      "typeface": "Mono",
+      "color": [255, 255, 255],
+      "align": "Right",
+      "shadow": false,
+      "fit_text": true,
+      "decimals": 1
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "RamLoad"
+      },
+      "x": 35,
+      "y": 429,
+      "w": 264,
+      "h": 15,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "segments",
+      "bar_label": false,
+      "bar_fill": [
+        [60, 233, 175],
+        [255, 219, 87],
+        [255, 147, 63],
+        [255, 65, 92]
+      ],
+      "bar_bg": [42, 52, 68],
+      "bar_border": [42, 52, 68],
+      "bar_rounded": false
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 354,
+      "y": 64,
+      "w": 238,
+      "h": 238,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "ring",
+      "bar_label": false,
+      "bar_fill": [
+        [60, 233, 175],
+        [255, 219, 87],
+        [255, 147, 63],
+        [255, 65, 92]
+      ],
+      "bar_bg": [40, 52, 67],
+      "bar_border": [40, 52, 67],
+      "bar_rounded": false
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "CustomText",
+        "text": "GPU"
+      },
+      "x": 411,
+      "y": 104,
+      "w": 124,
+      "h": 34,
+      "font_size": 27,
+      "typeface": "Bold",
+      "color": [255, 151, 102],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 10,
+      "kind": {
+        "type": "GpuTemp"
+      },
+      "x": 394,
+      "y": 150,
+      "w": 158,
+      "h": 65,
+      "font_size": 73,
+      "typeface": "Bold",
+      "color": [245, 248, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 11,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 413,
+      "y": 218,
+      "w": 120,
+      "h": 43,
+      "font_size": 43,
+      "typeface": "Mono",
+      "color": [255, 151, 102],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 12,
+      "kind": {
+        "type": "CustomText",
+        "text": "VRAM"
+      },
+      "x": 341,
+      "y": 373,
+      "w": 92,
+      "h": 42,
+      "font_size": 24,
+      "typeface": "Bold",
+      "color": [255, 151, 102],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 13,
+      "kind": {
+        "type": "GpuVramUsed"
+      },
+      "x": 433,
+      "y": 370,
+      "w": 172,
+      "h": 45,
+      "font_size": 42,
+      "typeface": "Mono",
+      "color": [255, 255, 255],
+      "align": "Right",
+      "shadow": false,
+      "fit_text": true,
+      "decimals": 1
+    },
+    {
+      "id": 14,
+      "kind": {
+        "type": "GpuVramLoad"
+      },
+      "x": 341,
+      "y": 429,
+      "w": 264,
+      "h": 15,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "segments",
+      "bar_label": false,
+      "bar_fill": [
+        [60, 233, 175],
+        [255, 219, 87],
+        [255, 147, 63],
+        [255, 65, 92]
+      ],
+      "bar_bg": [42, 52, 68],
+      "bar_border": [42, 52, 68],
+      "bar_rounded": false
+    }
+  ],
+  "next_id": 15
+}

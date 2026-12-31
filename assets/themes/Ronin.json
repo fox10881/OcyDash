@@ -1,0 +1,228 @@
+{
+  "name": "Ronin",
+  "rotation": 180,
+  "jpeg_quality": 85,
+  "background": {
+    "type": "image",
+    "path": "Ronin.png"
+  },
+  "widgets": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "CustomText",
+        "text": "CPU"
+      },
+      "x": 34,
+      "y": 38,
+      "w": 90,
+      "h": 30,
+      "font_size": 28,
+      "typeface": "Bold",
+      "color": [190, 32, 13],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 126,
+      "y": 38,
+      "w": 120,
+      "h": 34,
+      "font_size": 36,
+      "typeface": "Mono",
+      "color": [23, 24, 21],
+      "align": "Right",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "CpuTemp"
+      },
+      "x": 32,
+      "y": 75,
+      "w": 220,
+      "h": 89,
+      "font_size": 89,
+      "typeface": "Condensed",
+      "color": [33, 29, 25],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 34,
+      "y": 172,
+      "w": 212,
+      "h": 9,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "linear",
+      "bar_label": false,
+      "bar_fill": [
+        [20, 100, 84],
+        [55, 67, 116],
+        [176, 88, 9],
+        [189, 13, 33]
+      ],
+      "bar_bg": [214, 191, 163],
+      "bar_border": [214, 191, 163],
+      "bar_rounded": false
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "CustomText",
+        "text": "GPU"
+      },
+      "x": 34,
+      "y": 204,
+      "w": 90,
+      "h": 30,
+      "font_size": 28,
+      "typeface": "Bold",
+      "color": [190, 32, 13],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 126,
+      "y": 204,
+      "w": 120,
+      "h": 34,
+      "font_size": 36,
+      "typeface": "Mono",
+      "color": [23, 24, 21],
+      "align": "Right",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "GpuTemp"
+      },
+      "x": 32,
+      "y": 241,
+      "w": 220,
+      "h": 89,
+      "font_size": 89,
+      "typeface": "Condensed",
+      "color": [33, 29, 25],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 34,
+      "y": 338,
+      "w": 212,
+      "h": 9,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "linear",
+      "bar_label": false,
+      "bar_fill": [
+        [20, 100, 84],
+        [55, 67, 116],
+        [176, 88, 9],
+        [189, 13, 33]
+      ],
+      "bar_bg": [214, 191, 163],
+      "bar_border": [214, 191, 163],
+      "bar_rounded": false
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "CustomText",
+        "text": "RAM"
+      },
+      "x": 34,
+      "y": 382,
+      "w": 75,
+      "h": 32,
+      "font_size": 23,
+      "typeface": "Bold",
+      "color": [23, 24, 21],
+      "align": "Left",
+      "shadow": false,
+      "fit_text": true
+    },
+    {
+      "id": 10,
+      "kind": {
+        "type": "RamUsed"
+      },
+      "x": 110,
+      "y": 382,
+      "w": 136,
+      "h": 36,
+      "font_size": 31,
+      "typeface": "Mono",
+      "color": [23, 24, 21],
+      "align": "Right",
+      "shadow": false,
+      "fit_text": true,
+      "decimals": 1
+    },
+    {
+      "id": 11,
+      "kind": {
+        "type": "RamLoad"
+      },
+      "x": 34,
+      "y": 427,
+      "w": 212,
+      "h": 11,
+      "font_size": 18,
+      "typeface": "Regular",
+      "color": [255, 255, 255],
+      "align": "Center",
+      "shadow": false,
+      "fit_text": true,
+      "bar": true,
+      "bar_shape": "segments",
+      "bar_label": false,
+      "bar_fill": [
+        [20, 100, 84],
+        [55, 67, 116],
+        [176, 88, 9],
+        [189, 13, 33]
+      ],
+      "bar_bg": [214, 191, 163],
+      "bar_border": [214, 191, 163],
+      "bar_rounded": false
+    }
+  ],
+  "next_id": 12
+}
