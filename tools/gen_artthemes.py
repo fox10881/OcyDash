@@ -1,15 +1,3 @@
-#!/usr/bin/env python3
-"""Art-driven theme generator — horizon / blueprint / hexcell.
-
-Depends on the procedurally generated backgrounds in tools/art/
-(horizon.py / blueprint.py / hexcell.py — run them first to regenerate
-the PNGs, then copy the PNGs next to the theme JSONs). The tiered
-bar_fill palettes are the point: every load/memory indicator shifts
-green -> yellow -> orange -> red with severity, unlike static themes.
-
-Iterate: python tools/gen_artthemes.py  ->  cargo run --example
-render_theme -- <json> out.jpg  (add `full` for the hot state).
-"""
 import json, os
 OUT = r"C:\Users\yahya\AppData\Local\Temp\themes"
 THEMES_DIR = r"C:\Users\yahya\AppData\Roaming\ocydash\themes"
@@ -123,7 +111,78 @@ def build_hexcell(bgabs):
       bgc=(30,38,54), fills=TIER_HX, typeface="Bold")
     return theme("hexcell", bgabs, ws)
 
-for name, builder in [("horizon", build_horizon), ("blueprint", build_blueprint), ("hexcell", build_hexcell)]:
+
+# ---------------- katana / neon / tsunami — AI art themes ----------------
+K_CHAR=(34,27,23); K_RED=(176,38,32); K_RUST=(148,72,26)
+TIER_PAPER=[[42,140,80],[190,150,20],[215,95,25],[190,30,30]]
+N_CYAN=(90,230,255); N_MAG=(255,120,200); N_WHITE=(240,246,255)
+TIER_NEON=[[80,235,170],[255,225,85],[255,150,60],[255,55,80]]
+T_INK=(232,244,252); T_CYAN=(120,230,255)
+TIER_SEA=[[80,230,180],[255,220,90],[255,150,65],[255,60,75]]
+
+def build_katana(bgabs):
+    ws=[]; i=[1]
+    def W(*a,**k):
+        ws.append(widget(i[0],*a,**k)); i[0]+=1
+    # vertical ink column on the paper matte (x 8..258), print sits right
+    for y0,cap in [(30,"CPU"),(222,"GPU")]:
+        kind_t = "CpuTemp" if cap=="CPU" else "GpuTemp"
+        kind_p = "CpuPower" if cap=="CPU" else "GpuPower"
+        kind_l = "CpuLoad" if cap=="CPU" else "GpuLoad"
+        W("CustomText", 20,y0,110,32, font=28, color=K_RED, typeface="Serif", align="Left", text=cap, shadow=False)
+        W(kind_t, 18,y0+30,240,70, font=64, color=K_CHAR, typeface="Serif", dec=0, align="Left", shadow=False)
+        W(kind_p, 20,y0+104,150,32, font=27, color=K_RUST, typeface="Serif", dec=0, align="Left", shadow=False)
+        W(kind_l, 20,y0+142,238,16, font=16, bar=True, shape="segments", label=False,
+          bgc=(199,188,166), fills=TIER_PAPER, shadow=False)
+    # memory bars bottom — full width under everything
+    W("RamLoad", 16,428,608,24, font=21, color=K_CHAR, bar=True, real=True, total=True,
+      bgc=(199,188,166), fills=TIER_PAPER, typeface="Serif", shadow=False)
+    W("GpuVramLoad", 16,454,608,24, font=21, color=K_CHAR, bar=True, real=True, total=True,
+      bgc=(199,188,166), fills=TIER_PAPER, typeface="Serif", shadow=False)
+    return theme("katana", bgabs, ws)
+
+def build_neon(bgabs):
+    ws=[]; i=[1]
+    def W(*a,**k):
+        ws.append(widget(i[0],*a,**k)); i[0]+=1
+    # top strip — temps big cyan/magenta over the dark sky
+    W("CpuTemp", 24,14,290,76, font=68, color=N_CYAN, typeface="Bold", dec=0, align="Left")
+    W("GpuTemp", 326,14,290,76, font=68, color=N_MAG, typeface="Bold", dec=0, align="Right")
+    W("CpuPower", 24,94,290,36, font=30, color=(255,205,120), dec=0, align="Left")
+    W("GpuPower", 326,94,290,36, font=30, color=(255,205,120), dec=0, align="Right")
+    # bottom data deck over the wet asphalt — segmented loads + memory
+    W("CpuLoad", 24,332,286,20, font=16, bar=True, shape="segments", label=False,
+      bgc=(20,26,40), fills=TIER_NEON)
+    W("GpuLoad", 330,332,286,20, font=16, bar=True, shape="segments", label=False,
+      bgc=(20,26,40), fills=TIER_NEON)
+    W("RamLoad", 24,384,592,28, font=24, color=N_WHITE, bar=True, real=True, total=True,
+      bgc=(20,26,40), fills=TIER_NEON, typeface="Bold")
+    W("GpuVramLoad", 24,422,592,28, font=24, color=N_WHITE, bar=True, real=True, total=True,
+      bgc=(20,26,40), fills=TIER_NEON, typeface="Bold")
+    return theme("neon", bgabs, ws)
+
+def build_tsunami(bgabs):
+    ws=[]; i=[1]
+    def W(*a,**k):
+        ws.append(widget(i[0],*a,**k)); i[0]+=1
+    # temps top corners big, power under — vortex stays clean
+    W("CpuTemp", 20,12,240,72, font=64, color=T_CYAN, typeface="Bold", dec=0, align="Left")
+    W("GpuTemp", 380,12,240,72, font=64, color=T_INK, typeface="Bold", dec=0, align="Right")
+    W("CpuPower", 20,88,240,34, font=28, color=(255,210,130), dec=0, align="Left")
+    W("GpuPower", 380,88,240,34, font=28, color=(255,210,130), dec=0, align="Right")
+    # segmented loads tucked into the dark trough above the memory bars
+    W("CpuLoad", 24,372,286,16, font=16, bar=True, shape="segments", label=False,
+      bgc=(14,30,44), fills=TIER_SEA)
+    W("GpuLoad", 330,372,286,16, font=16, bar=True, shape="segments", label=False,
+      bgc=(14,30,44), fills=TIER_SEA)
+    # memory bars bottom — dark trough zone
+    W("RamLoad", 24,410,592,28, font=24, color=T_INK, bar=True, real=True, total=True,
+      bgc=(14,30,44), fills=TIER_SEA, typeface="Bold")
+    W("GpuVramLoad", 24,444,592,28, font=24, color=T_INK, bar=True, real=True, total=True,
+      bgc=(14,30,44), fills=TIER_SEA, typeface="Bold")
+    return theme("tsunami", bgabs, ws)
+
+for name, builder in [("horizon", build_horizon), ("blueprint", build_blueprint), ("hexcell", build_hexcell), ("katana", build_katana), ("neon", build_neon), ("tsunami", build_tsunami)]:
     png = os.path.join(THEMES_DIR, name + ".png")
     t = builder(png)
     p = os.path.join(OUT, name + ".json")
