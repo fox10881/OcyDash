@@ -205,6 +205,13 @@ pub struct Widget {
     pub bar_border: [u8; 3],
     #[serde(default = "df_true")]
     pub bar_rounded: bool,
+    /// bar label shows the real value ("16.3 GB") instead of the
+    /// percentage — memory bars only (RamLoad / GpuVramLoad)
+    #[serde(default)]
+    pub bar_real_value: bool,
+    /// bar label appends the total: "16.3 / 32 GB" (needs bar_real_value)
+    #[serde(default)]
+    pub bar_show_total: bool,
     /// Manual sensor pick: 0 = auto (built-in heuristic), n>0 = the n-th
     /// entry of the category's sensor list (see sensors.rs SensorCat).
     #[serde(default)]
@@ -287,6 +294,8 @@ impl Widget {
             bar_fill: df_bar_fills(),
             bar_border: df_bar_border(),
             bar_rounded: true,
+            bar_real_value: false,
+            bar_show_total: false,
             sensor_idx: 0,
         }
     }
@@ -335,6 +344,38 @@ impl Widget {
                 | WidgetKind::RamLoad
                 | WidgetKind::GpuVramLoad
         )
+    }
+
+    /// whether the bar label can switch to real units + total —
+    /// memory bars only: they are the loads with a meaningful
+    /// used/total pair in GB. CPU/GPU load ARE the percentage.
+    pub fn supports_bar_totals(&self) -> bool {
+        matches!(self.kind, WidgetKind::RamLoad | WidgetKind::GpuVramLoad)
+    }
+
+    /// Label drawn inside the bar. Default = the percentage text.
+    /// Memory bars can switch to real units ("16.3 GB") and optionally
+    /// append the total ("16.3 / 32 GB"). Fill fraction is unaffected —
+    /// it is inherently a percentage.
+    pub fn bar_text(&self, s: &crate::sensors::SysSample, now_secs: f64) -> String {
+        if !self.bar_real_value || !self.supports_bar_totals() {
+            return self.text(s, now_secs);
+        }
+        if !s.alive {
+            return "---".into();
+        }
+        let d = self.decimals as usize;
+        let unit = if self.show_unit { " GB" } else { "" };
+        let (used, total) = match self.kind {
+            WidgetKind::RamLoad => (s.ram_used, s.ram_total),
+            WidgetKind::GpuVramLoad => (s.vram_used, s.vram_total),
+            _ => return self.text(s, now_secs), // gated above — unreachable
+        };
+        if self.bar_show_total {
+            format!("{:.*} / {:.*}{}", d, used, d, total, unit)
+        } else {
+            format!("{:.*}{}", d, used, unit)
+        }
     }
 
     /// true when `text()` can never vary frame-to-frame — CustomText and
@@ -834,6 +875,76 @@ mod tests {
         assert_eq!(w.bar_color(0.49), [2, 2, 2]);
         assert_eq!(w.bar_color(0.74), [3, 3, 3]);
         assert_eq!(w.bar_color(1.00), [4, 4, 4]);
+    }
+
+    fn mem_sample() -> crate::sensors::SysSample {
+        crate::sensors::SysSample {
+            alive: true,
+            ram_used: 16.3,
+            ram_total: 32.0,
+            ram_load: 51.0,
+            vram_used: 4.9,
+            vram_total: 15.6,
+            vram_load: 31.4,
+            cpu_load: 42.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bar_label_defaults_to_percentage() {
+        let mut w = Widget::new(1, WidgetKind::RamLoad);
+        w.bar = true;
+        assert_eq!(w.bar_text(&mem_sample(), 0.0), "51.0%");
+    }
+
+    #[test]
+    fn bar_label_real_value_and_total() {
+        let mut w = Widget::new(1, WidgetKind::RamLoad);
+        w.bar = true;
+        w.bar_real_value = true;
+        assert_eq!(w.bar_text(&mem_sample(), 0.0), "16.3 GB");
+        w.bar_show_total = true;
+        assert_eq!(w.bar_text(&mem_sample(), 0.0), "16.3 / 32.0 GB");
+
+        let mut v = Widget::new(2, WidgetKind::GpuVramLoad);
+        v.bar = true;
+        v.bar_real_value = true;
+        v.bar_show_total = true;
+        assert_eq!(v.bar_text(&mem_sample(), 0.0), "4.9 / 15.6 GB");
+    }
+
+    #[test]
+    fn bar_label_dead_feed_shows_dashes() {
+        let mut w = Widget::new(1, WidgetKind::RamLoad);
+        w.bar = true;
+        w.bar_real_value = true;
+        let dead = crate::sensors::SysSample::default(); // alive = false
+        assert_eq!(w.bar_text(&dead, 0.0), "---");
+    }
+
+    #[test]
+    fn bar_label_cpu_load_ignores_real_value() {
+        // CPU load IS the percentage — even if a hand-edited theme sets
+        // the flags, the label must stay a percentage
+        let mut w = Widget::new(1, WidgetKind::CpuLoad);
+        w.bar = true;
+        w.bar_real_value = true;
+        w.bar_show_total = true;
+        assert_eq!(w.bar_text(&mem_sample(), 0.0), "42.0%");
+    }
+
+    #[test]
+    fn bar_label_flags_default_off_in_old_themes() {
+        // pre-1.4 theme JSON has no bar_real_value/bar_show_total keys —
+        // serde defaults must keep the percentage behavior
+        let v = serde_json::to_value(Widget::new(1, WidgetKind::RamLoad)).unwrap();
+        let mut m = v.as_object().unwrap().clone();
+        m.remove("bar_real_value");
+        m.remove("bar_show_total");
+        let w: Widget = serde_json::from_value(serde_json::Value::Object(m)).unwrap();
+        assert!(!w.bar_real_value);
+        assert!(!w.bar_show_total);
     }
 }
 

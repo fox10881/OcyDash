@@ -151,7 +151,15 @@ pub fn run_headless(port: Option<String>) -> i32 {
                     w.bar,
                 )
                     .hash(&mut sig);
-                w.text(&sample, now).hash(&mut sig);
+                // bar labels can differ from text() (real-value/total
+                // mode) — hash exactly what the draw path renders, or a
+                // GB-level change that leaves the rounded % identical
+                // would never trigger a redraw
+                if w.bar {
+                    w.bar_text(&sample, now).hash(&mut sig);
+                } else {
+                    w.text(&sample, now).hash(&mut sig);
+                }
                 if let Some(f) = w.bar_percent(&sample) {
                     f.to_bits().hash(&mut sig);
                 }

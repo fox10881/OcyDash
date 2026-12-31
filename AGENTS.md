@@ -166,6 +166,19 @@ checked-first pick would mix up core/memory clocks. VRAM/clock widgets:
 GpuVramUsed/Total/Load (Load supports bar mode), CpuClock, GpuCoreClock,
 GpuMemClock; clocks expose the CpuClock/GpuClock override categories.
 
+**Bar label modes (since 1.4.0):** memory bars (RamLoad, GpuVramLoad)
+can label themselves in real units instead of % — widget fields
+`bar_real_value` ("16.3 GB") and `bar_show_total` ("16.3 / 32.0 GB",
+gated on the first). Only those two kinds qualify
+(`supports_bar_totals`): they are the loads with a meaningful
+used/total GB pair — CPU/GPU load ARE the percentage and ignore the
+flags even if hand-edited into the JSON. Everything keys off
+`Widget::bar_text()` — renderer, editor preview AND the headless
+dynamic-frame signature must all use it (never text() for bars), or
+a GB-level change that leaves the rounded % identical never triggers
+a redraw. serde defaults keep pre-1.4 themes at percentage behavior;
+the total checkbox is ui-disabled unless real-value is on.
+
 Verified live naming (9800X3D + RTX 5070 Ti, fw-bundled HWiNFO):
 - NVIDIA core clock reading is exactly **"GPU Clock"** — "GPU Core
   Clock" does NOT exist (it's an Intel-ism); siblings are GPU Memory /

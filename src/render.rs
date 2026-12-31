@@ -349,8 +349,8 @@ impl Renderer {
             Rgba(fill[0], fill[1], fill[2]),
             w.bar_rounded,
         );
-        // % text centered in the bar, capped to the bar height
-        let txt = w.text(s, now);
+        // % / real-value text centered in the bar, capped to bar height
+        let txt = w.bar_text(s, now);
         let px = w.font_size.min((w.h as i32 - 8).max(6) as f32).max(6.0);
         let lay = self.layout(&txt, px);
         if !lay.glyphs.is_empty() {

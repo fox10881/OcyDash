@@ -700,6 +700,25 @@ impl EditorApp {
                                 ch |= ui.color_edit_button_srgb(&mut w.bar_border).changed();
                             });
                             ch |= ui.checkbox(&mut w.bar_rounded, "rounded corners").changed();
+                            // memory bars can label themselves in real
+                            // units — only they have a used/total pair
+                            if w.supports_bar_totals() {
+                                ch |= ui
+                                    .checkbox(
+                                        &mut w.bar_real_value,
+                                        "label: real value instead of %",
+                                    )
+                                    .changed();
+                                ch |= ui
+                                    .add_enabled(
+                                        w.bar_real_value,
+                                        egui::Checkbox::new(
+                                            &mut w.bar_show_total,
+                                            "include total (used / total)",
+                                        ),
+                                    )
+                                    .changed();
+                            }
                             ui.small(
                                 "fill color follows the current value; box = exact bar dimensions",
                             );
