@@ -12,3 +12,4 @@ vendor/ffmpeg/ffmpeg.exe
 nul
 vendor/SystemInfos/SystemInfos.exe
 vendor/SystemInfos/HWiNFO64.dll
+tools/out/
