@@ -5,7 +5,7 @@ use crate::background::BgEngine;
 use crate::display::{EngineHandle, EngineStats};
 use crate::render::{Renderer, rotate_rgba};
 use crate::sensors::{SensorHandle, SysSample};
-use crate::theme::{Align, Background, Theme, Widget, WidgetKind, list_themes, themes_dir};
+use crate::theme::{Align, Background, BarShape, Theme, Widget, WidgetKind, list_themes, themes_dir};
 use crate::theme::{CANVAS_H, CANVAS_W};
 use chrono::Timelike;
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions, Vec2};
@@ -688,6 +688,20 @@ impl EditorApp {
                         ui.heading("Progress bar");
                         ch |= ui.checkbox(&mut w.bar, "enable bar mode").changed();
                         if w.bar {
+                            ui.horizontal(|ui| {
+                                ui.label("shape");
+                                for (shape, lbl) in
+                                    [(BarShape::Linear, "line"), (BarShape::Ring, "ring")]
+                                {
+                                    if ui
+                                        .selectable_label(w.bar_shape == shape, lbl)
+                                        .clicked()
+                                    {
+                                        w.bar_shape = shape;
+                                        ch = true;
+                                    }
+                                }
+                            });
                             ui.horizontal(|ui| {
                                 ui.label("fill");
                                 for (i, lbl) in ["<25%", "<50%", "<75%", "≥75%"].iter().enumerate()

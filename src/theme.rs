@@ -164,6 +164,16 @@ pub enum Align {
     Right,
 }
 
+/// Progress-bar geometry — `Linear` is the classic straight track,
+/// `Ring` a circular gauge filling clockwise from 12 o'clock.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum BarShape {
+    #[default]
+    Linear,
+    Ring,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Widget {
     pub id: u32,
@@ -194,6 +204,9 @@ pub struct Widget {
     /// render as progress bar instead of text (percent widgets only)
     #[serde(default)]
     pub bar: bool,
+    /// bar geometry — straight track or circular ring gauge
+    #[serde(default)]
+    pub bar_shape: BarShape,
     #[serde(default = "df_bar_bg")]
     pub bar_bg: [u8; 3],
     /// 4-tier fill: [0] <25%, [1] <50%, [2] <75%, [3] >=75%. Deserializer
@@ -290,6 +303,7 @@ impl Widget {
             decimals: 1,
             text_override: String::new(),
             bar: false,
+            bar_shape: BarShape::Linear,
             bar_bg: df_bar_bg(),
             bar_fill: df_bar_fills(),
             bar_border: df_bar_border(),

@@ -335,8 +335,131 @@ impl Renderer {
         }
     }
 
+    /// Blend one pixel towards `c` by quarter-steps (2x2 SSAA coverage).
+    fn blend_px(&mut self, x: i32, y: i32, c: Rgba, cov: u32) {
+        if cov == 0 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
+        }
+        let i = ((y as usize) * self.w + x as usize) * 4;
+        let a = cov as f64 / 4.0;
+        let inv = 1.0 - a;
+        self.px[i] = (c.0 as f64 * a + self.px[i] as f64 * inv).round() as u8;
+        self.px[i + 1] = (c.1 as f64 * a + self.px[i + 1] as f64 * inv).round() as u8;
+        self.px[i + 2] = (c.2 as f64 * a + self.px[i + 2] as f64 * inv).round() as u8;
+        self.px[i + 3] = 255;
+    }
+
+    /// Ring (donut) progress shape — clockwise arc from 12 o'clock with
+    /// rounded caps, 2x2 supersampled so the curved edges are smooth.
+    /// atan2 is only evaluated for subsamples inside the annulus
+    /// (~35% of the bounding box), keeping a pair of rings at ~2ms.
+    fn draw_ring(&mut self, bx: i32, by: i32, bw: i32, bh: i32, frac: f64, bg: Rgba, fill: Rgba) {
+        use std::f64::consts::TAU;
+        let cx = bx as f64 + bw as f64 / 2.0;
+        let cy = by as f64 + bh as f64 / 2.0;
+        let outer_r = bw.min(bh) as f64 / 2.0;
+        if outer_r < 8.0 {
+            return;
+        }
+        let thick = (outer_r * 0.18).clamp(5.0, outer_r * 0.45);
+        let inner_r = outer_r - thick;
+        let mid_r = inner_r + thick / 2.0;
+        let cap_r = thick / 2.0;
+        let cap_r2 = cap_r * cap_r;
+        let sweep = frac.clamp(0.0, 1.0) * TAU;
+        // cap blob centers ride the ring midline; start = 12 o'clock
+        let (scx, scy) = (cx, cy - mid_r);
+        let (ecx, ecy) = (cx + mid_r * sweep.sin(), cy - mid_r * sweep.cos());
+        let (o2, i2) = (outer_r * outer_r, inner_r * inner_r);
+
+        let x0 = bx.max(0);
+        let y0 = by.max(0);
+        let x1 = (bx + bw).min(self.w as i32);
+        let y1 = (by + bh).min(self.h as i32);
+        for py in y0..y1 {
+            for px_x in x0..x1 {
+                let (mut tcov, mut fcov) = (0u32, 0u32);
+                for sy in 0..2 {
+                    for sx in 0..2 {
+                        let fx = px_x as f64 + 0.25 + 0.5 * sx as f64;
+                        let fy = py as f64 + 0.25 + 0.5 * sy as f64;
+                        let dx = fx - cx;
+                        let dy = fy - cy;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 >= o2 || d2 <= i2 {
+                            continue;
+                        }
+                        tcov += 1;
+                        if sweep <= 0.0 {
+                            continue;
+                        }
+                        // angle clockwise from 12 o'clock, normalized [0,TAU)
+                        let mut ang = dx.atan2(-dy);
+                        if ang < 0.0 {
+                            ang += TAU;
+                        }
+                        let in_arc = ang <= sweep;
+                        let in_start = (fx - scx).powi(2) + (fy - scy).powi(2) <= cap_r2;
+                        let in_end =
+                            sweep < TAU && (fx - ecx).powi(2) + (fy - ecy).powi(2) <= cap_r2;
+                        if in_arc || in_start || in_end {
+                            fcov += 1;
+                        }
+                    }
+                }
+                self.blend_px(px_x, py, bg, tcov);
+                self.blend_px(px_x, py, fill, fcov);
+            }
+        }
+    }
+
+    /// Ring-gauge bar widget: ring + label centered in the inner disc,
+    /// shrink-to-fit so long real-value/total strings never spill over
+    /// the ring itself.
+    fn draw_ring_bar(&mut self, w: &crate::theme::Widget, frac: f64, s: &SysSample, now: f64) {
+        let fill = w.bar_color(frac);
+        self.draw_ring(
+            w.x as i32,
+            w.y as i32,
+            w.w as i32,
+            w.h as i32,
+            frac,
+            Rgba(w.bar_bg[0], w.bar_bg[1], w.bar_bg[2]),
+            Rgba(fill[0], fill[1], fill[2]),
+        );
+        let txt = w.bar_text(s, now);
+        if txt.is_empty() {
+            return;
+        }
+        let outer_r = (w.w.min(w.h) / 2.0).max(1.0);
+        let thick = (outer_r * 0.18).clamp(5.0, outer_r * 0.45);
+        let inner_d = (outer_r - thick) * 2.0;
+        let max_w = inner_d * 0.8;
+        let max_h = inner_d * 0.5;
+        let mut px = w.font_size.max(6.0);
+        let mut lay = self.layout(&txt, px);
+        for _ in 0..6 {
+            if (lay.tw <= max_w && lay.th <= max_h) || px <= 7.0 {
+                break;
+            }
+            px *= 0.85;
+            lay = self.layout(&txt, px);
+        }
+        if !lay.glyphs.is_empty() {
+            let cx = w.x + w.w / 2.0;
+            let cy = w.y + w.h / 2.0;
+            let ox = cx - lay.tw / 2.0 - lay.min_x;
+            let oy = cy - lay.th / 2.0 - lay.min_y;
+            self.draw_layout(&lay, ox + 1.0, oy + 1.0, Rgba(0, 0, 0));
+            self.draw_layout(&lay, ox, oy, Rgba(w.color[0], w.color[1], w.color[2]));
+        }
+    }
+
     /// Progress bar widget: bar + centered % text.
     fn draw_bar(&mut self, w: &crate::theme::Widget, frac: f64, s: &SysSample, now: f64) {
+        if w.bar_shape == crate::theme::BarShape::Ring {
+            return self.draw_ring_bar(w, frac, s, now);
+        }
         let fill = w.bar_color(frac);
         self.draw_progress_bar(
             w.x as i32,

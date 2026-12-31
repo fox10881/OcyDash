@@ -149,6 +149,7 @@ pub fn run_headless(port: Option<String>) -> i32 {
                     w.w.to_bits(),
                     w.h.to_bits(),
                     w.bar,
+                    w.bar_shape,
                 )
                     .hash(&mut sig);
                 // bar labels can differ from text() (real-value/total

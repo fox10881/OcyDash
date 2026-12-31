@@ -179,6 +179,24 @@ a GB-level change that leaves the rounded % identical never triggers
 a redraw. serde defaults keep pre-1.4 themes at percentage behavior;
 the total checkbox is ui-disabled unless real-value is on.
 
+**Ring gauges (since 1.5.0):** `Widget.bar_shape` (`BarShape::Linear`
+default / `Ring`) turns any bar widget into a circular gauge filling
+clockwise from 12 o'clock. `draw_ring` in render.rs is per-pixel 2x2
+supersampled (curves demand AA — scanline span math can't do it) with
+rounded caps riding the ring midline; thickness is fixed at 18% of the
+outer radius, and atan2 is evaluated only inside the annulus (~35% of
+the bbox) so a pair of rings costs ~2ms on a redraw frame. The center
+label is `bar_text()` shrink-to-fit into the inner disc (0.8 chord /
+0.5 height caps, 6 iterations of x0.85) — long real/total GB strings
+shrink instead of spilling over the ring. Ring center text is drawn
+over the BACKGROUND, not the track: light `color` on dark themes, or
+it reads as invisible. The editor shape picker (line/ring) sits in the
+Progress bar section; `bar_shape` is hashed into the headless dynamic-
+frame signature. Rings in a square box render as intended (circle
+inscribed by min(w,h)); old binaries ignore the field and fall back
+to Linear via serde default — a square linear bar looks broken, so
+ship binary+themes together.
+
 Verified live naming (9800X3D + RTX 5070 Ti, fw-bundled HWiNFO):
 - NVIDIA core clock reading is exactly **"GPU Clock"** — "GPU Core
   Clock" does NOT exist (it's an Intel-ism); siblings are GPU Memory /
@@ -254,12 +272,16 @@ ocydash.exe --editor (~95MB RSS while open)
   Widget.sensor_idx: 0 = auto heuristic, n>0 = list entry n-1 —
   resolved via SysSample::override_value(); the Inspector shows a
   ComboBox for any WidgetKind::sensor_cat() != None.
-- `src/startup.rs`   Task Scheduler logon task `OcyDash` (schtasks /create
-  /sc onlogon /ru USERDOMAIN\USERNAME /it /rl highest) — the ONLY silent
-  autostart for an elevated app; Windows ignores HKCU Run entries that
-  would trigger UAC. `/ru`+`/it` pins the task to the user's INTERACTIVE
-  session — without it the task can run non-interactively where TEMP
-  resolves to a system dir and the sensor feed dies (frozen at boot).
+- `src/startup.rs`   Task Scheduler logon task `OcyDash` — registered by
+  running register-startup.ps1 (include_str!) through system32 powershell
+  with OCYDASH_EXECUTABLE env. The script uses the scheduled-task COM API:
+  New-ScheduledTaskTrigger -AtLogOn -User <user> + Interactive/Highest
+  principal + RestartCount 3/1min — the ONLY silent autostart for an
+  elevated app; Windows ignores HKCU Run entries that would trigger UAC.
+  Interactive pinning matters: non-interactive tasks resolve TEMP to a
+  system dir and the sensor feed dies (frozen at boot). The older
+  schtasks /ru+/it CLI form was replaced because it could not express
+  the restart policy.
   Legacy Run value is cleaned up on toggle; uninstaller deletes the task.
 - `src/icon.rs`      shared green-disc artwork (tray, window icon, .ico)
 - `build.rs`         embed-resource → assets/ocydash.rc embeds the app icon,
