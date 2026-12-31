@@ -197,6 +197,28 @@ inscribed by min(w,h)); old binaries ignore the field and fall back
 to Linear via serde default — a square linear bar looks broken, so
 ship binary+themes together.
 
+**Editor undo + label layout (since 1.7.0):**
+- Undo is burst-aware, not mutation-aware: `mark_dirty` is the single
+  funnel for EVERY edit (canvas drags fire it per frame), so a burst =
+  mutations separated by <700ms of quiet collapses into one undoable
+  action. The restore point is `pre_frame_json` — the theme serialized
+  in `logic()` before the frame's ui pass mutates anything — pushed only
+  at burst open. 64-snapshot cap, cleared on theme load/New (snapshots
+  are meaningless across themes). `undo()` bypasses mark_dirty or it
+  would itself open a burst. Ctrl+Z is guarded by
+  `ctx.memory(focused().is_some())` so egui TextEdit's own in-field
+  undo keeps precedence while typing.
+- Ring bars whose `bar_text` contains " / " (the real+total form) render
+  it STACKED inside the ring — used at full size on top, total at 0.62x
+  below — instead of shrinking one long line into the disc. The fit
+  loop scales both lines proportionally against 0.8-width/0.66-height
+  inner-disc caps. Single-value rings (plain %, real without total)
+  keep the old single-line fitted path.
+- `bar_show_total` is reused by RamUsed/GpuVramUsed TEXT widgets as
+  their "include total" flag (the field is meaningless otherwise on
+  non-bar widgets — no schema cost). The inspector surfaces it in the
+  per-kind options block next to the clock-seconds checkbox.
+
 Verified live naming (9800X3D + RTX 5070 Ti, fw-bundled HWiNFO):
 - NVIDIA core clock reading is exactly **"GPU Clock"** — "GPU Core
   Clock" does NOT exist (it's an Intel-ism); siblings are GPU Memory /
