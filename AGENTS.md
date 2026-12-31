@@ -245,6 +245,10 @@ ocydash.exe --editor (~95MB RSS while open)
   Theme::save() localizes background media: copies the file into the
   themes dir as <theme>.<ext>, rewrites the stored path, and deletes
   stale <theme>.* media (type switch / background removed).
+  THEME SWITCHING: the dropdown pick must write_last_theme()
+  IMMEDIATELY (since 1.4.1) — the headless watcher polls _last.json
+  and nothing else wrote it except editor Drop, so the panel only
+  ever switched when the editor window closed.
 - `src/sensors.rs`   SysSample also carries per-category
   Vec<(name,value)> lists (cpu/gpu temps, loads, powers, fans, ram).
   Widget.sensor_idx: 0 = auto heuristic, n>0 = list entry n-1 —

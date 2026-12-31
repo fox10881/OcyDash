@@ -300,6 +300,12 @@ impl EditorApp {
                             if let Some((pp, n)) = picked {
                                 self.load_theme(&pp);
                                 self.theme_pick = n;
+                                // apply LIVE: the headless watcher polls
+                                // _last.json (~700ms) — without this the
+                                // panel only switched when the editor
+                                // window closed (Drop wrote it, nothing
+                                // else did)
+                                crate::theme::write_last_theme(&self.theme.name);
                             }
                         });
                     if ui
