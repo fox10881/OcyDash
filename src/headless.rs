@@ -12,6 +12,7 @@ use crate::background::BgEngine;
 use crate::display;
 use crate::render::{Renderer, rotate_rgba_into};
 use crate::sensors;
+use crate::theme::smart::Switch;
 use crate::theme::{Theme, last_theme_path, themes_dir};
 use chrono::Timelike;
 use std::path::PathBuf;
@@ -32,9 +33,8 @@ pub fn run_headless(port: Option<String>) -> i32 {
     let feed = sensors::start_feed(stop.clone());
     let engine = display::start(port, stop.clone());
 
-    let mut theme = last_theme_path()
-        .and_then(|p| Theme::load(&p))
-        .unwrap_or_default();
+    let mut watch = ThemeWatch::new();
+    let mut theme = watch.poll().unwrap_or_default();
     let (cw, ch) = theme.canvas_size();
     let mut bg = BgEngine::new(cw, ch);
     bg.set(&theme.background);
@@ -55,18 +55,21 @@ pub fn run_headless(port: Option<String>) -> i32 {
     eprintln!("[headless] streaming — RAM stays low; open the editor from the tray");
 
     let mut editor: Option<Child> = None;
-    let mut watch = ThemeWatch::new();
     let mut usage_log = crate::usagelog::UsageLog::new();
     // cache the sample — clone only when the feed publishes a new one
     let mut last_feed_gen = 0u64;
     let mut sample = feed.latest();
     let mut theme_dirty = true;
+    let mut rules = Switch::default();
+    let mut active_page = 0;
     // RAM-for-CPU steady state: the static base layer (bg + fixed widgets)
     // is rendered once into renderer.base_px; each frame then costs a
     // memcpy + the few dynamic strings — and when the dynamic signature
     // is byte-identical we skip draw/rotate/encode entirely (~0% CPU).
     let mut base_dirty = true;
     let mut last_sig = 0u64;
+    let mut last_second = 0u32;
+    let mut clock_visible = false;
     let mut rot_buf: Vec<u8> = Vec::new();
     let mut jpeg_buf: Vec<u8> = Vec::with_capacity(crate::protocol::JPEG_MAX_KB * 1024);
 
@@ -102,9 +105,7 @@ pub fn run_headless(port: Option<String>) -> i32 {
         }
 
         // hot-reload: the editor process saves the theme file, we pick it up
-        if let Some(p) = watch.poll()
-            && let Some(t) = Theme::load(&p)
-        {
+        if let Some(t) = watch.poll() {
             let (cw, ch) = t.canvas_size();
             let resized = (cw, ch) != (renderer.w, renderer.h);
             let bg_changed = serde_json::to_string(&t.background).ok()
@@ -116,14 +117,19 @@ pub fn run_headless(port: Option<String>) -> i32 {
             if resized || bg_changed {
                 bg.set(&t.background);
             }
-            eprintln!("[headless] theme reloaded: {}", t.name);
+            if theme.name != t.name || t.smart.is_none() {
+                rules = Switch::default();
+            } else if let Some(s) = &t.smart {
+                rules.sync(s);
+            }
             theme = t;
             theme_dirty = true;
         }
 
         // refresh the cached sample only when the feed publishes a new one
         let fgen = feed.generation();
-        if fgen != last_feed_gen {
+        let fresh = fgen != last_feed_gen;
+        if fresh {
             last_feed_gen = fgen;
             sample = feed.latest(); // Arc lists → clone is refcount bumps
             // history log rides this exact moment — fresh values already
@@ -131,43 +137,81 @@ pub fn run_headless(port: Option<String>) -> i32 {
             usage_log.write(&sample);
         }
 
+        // All conditions see one sample. Never spin a second sensor loop,
+        // create another background decoder or rewrite the selected theme.
+        let page = if let Some(s) = &theme.smart {
+            let now = Instant::now();
+            let expired = !fresh && rules.expire(now);
+            if expired {
+                sample.alive = false;
+                base_dirty = true;
+            }
+            if fresh {
+                rules.update(s, now, sample.smart_loads());
+            }
+            if fresh || theme_dirty || expired {
+                theme
+                    .preview_page
+                    .filter(|id| *id == 0 || s.page(*id).is_some())
+                    .unwrap_or_else(|| rules.winner(s))
+            } else {
+                active_page
+            }
+        } else {
+            0
+        };
+        if page != active_page {
+            active_page = page;
+            base_dirty = true;
+        }
+        let widgets = theme.layout(active_page);
+
         // Dynamic signature — hash of every dynamic widget's text, bar
         // fraction and box. If byte-identical to the last rendered frame,
         // the pixels CANNOT have changed (bg + statics are cached in the
         // base layer) → skip draw + rotate + JPEG encode entirely.
         let now = now_secs();
-        let sig = {
-            use std::hash::{Hash, Hasher};
-            let mut sig = std::collections::hash_map::DefaultHasher::new();
-            for w in &theme.widgets {
-                if !w.visible || w.is_static() {
-                    continue;
+        if theme_dirty || base_dirty {
+            clock_visible = widgets
+                .iter()
+                .any(|w| w.visible && matches!(w.kind, crate::theme::WidgetKind::Clock));
+        }
+        let sig =
+            if theme_dirty || base_dirty || fresh || (clock_visible && now as u32 != last_second) {
+                last_second = now as u32;
+                use std::hash::{Hash, Hasher};
+                let mut sig = std::collections::hash_map::DefaultHasher::new();
+                for w in widgets {
+                    if !w.visible || w.is_static() {
+                        continue;
+                    }
+                    (
+                        w.x.to_bits(),
+                        w.y.to_bits(),
+                        w.w.to_bits(),
+                        w.h.to_bits(),
+                        w.bar,
+                        w.bar_shape,
+                    )
+                        .hash(&mut sig);
+                    // bar labels can differ from text() (real-value/total
+                    // mode) — hash exactly what the draw path renders, or a
+                    // GB-level change that leaves the rounded % identical
+                    // would never trigger a redraw
+                    if w.bar {
+                        w.bar_text(&sample, now).hash(&mut sig);
+                    } else {
+                        w.text(&sample, now).hash(&mut sig);
+                    }
+                    if let Some(f) = w.bar_percent(&sample) {
+                        f.to_bits().hash(&mut sig);
+                    }
                 }
-                (
-                    w.x.to_bits(),
-                    w.y.to_bits(),
-                    w.w.to_bits(),
-                    w.h.to_bits(),
-                    w.bar,
-                    w.bar_shape,
-                )
-                    .hash(&mut sig);
-                // bar labels can differ from text() (real-value/total
-                // mode) — hash exactly what the draw path renders, or a
-                // GB-level change that leaves the rounded % identical
-                // would never trigger a redraw
-                if w.bar {
-                    w.bar_text(&sample, now).hash(&mut sig);
-                } else {
-                    w.text(&sample, now).hash(&mut sig);
-                }
-                if let Some(f) = w.bar_percent(&sample) {
-                    f.to_bits().hash(&mut sig);
-                }
-            }
-            theme.rotation.hash(&mut sig);
-            sig.finish()
-        };
+                theme.rotation.hash(&mut sig);
+                sig.finish()
+            } else {
+                last_sig
+            };
 
         // a NEW bg frame is due (GIF delay elapsed / video frame queued) —
         // checked BEFORE any blit so the draw sees the advance
@@ -179,14 +223,18 @@ pub fn run_headless(port: Option<String>) -> i32 {
             // draws on top. Animated bg frames only arrive at their own
             // cadence, so between frames this is a memcpy + few strings.
             let grows = renderer.draw_layered(
-                &theme,
+                widgets,
                 &mut bg,
                 &sample,
                 now,
                 theme_dirty || base_dirty || bg_adv,
             );
             for (id, bw, bh) in grows {
-                if let Some(w) = theme.widgets.iter_mut().find(|x| x.id == id) {
+                if let Some(w) = theme
+                    .layout_mut(active_page)
+                    .iter_mut()
+                    .find(|x| x.id == id)
+                {
                     if bw > w.w {
                         w.w = bw;
                     }
@@ -307,21 +355,20 @@ struct ThemeWatch {
     path: Option<PathBuf>,
     mtime: Option<SystemTime>,
     next_check: Instant,
+    preview_hash: Option<u64>,
 }
 
 impl ThemeWatch {
     fn new() -> Self {
-        let mut w = Self {
+        Self {
             path: None,
             mtime: None,
             next_check: Instant::now(),
-        };
-        let _ = w.poll(); // prime baseline — the theme was just loaded
-        w
+            preview_hash: None,
+        }
     }
 
-    /// Some(path) when the active theme file changed on disk.
-    fn poll(&mut self) -> Option<PathBuf> {
+    fn poll(&mut self) -> Option<Theme> {
         if self.next_check > Instant::now() {
             return None;
         }
@@ -338,21 +385,50 @@ impl ThemeWatch {
         let editing = themes_dir().join("_editing.json");
         if let Ok(meta) = std::fs::metadata(&editing)
             && let Ok(m) = meta.modified()
-            && m.elapsed().map(|e| e < Duration::from_secs(6)).unwrap_or(false)
+            && m.elapsed()
+                .map(|e| e < Duration::from_secs(6))
+                .unwrap_or(false)
         {
             p = Some(editing);
         }
         if p != self.path {
+            let expired = self
+                .path
+                .as_ref()
+                .is_some_and(|old| old.ends_with("_editing.json"));
             self.path = p;
             self.mtime = None;
+            self.preview_hash = None;
+            if expired && self.path.is_none() {
+                return Some(Theme::default());
+            }
         }
         let p = self.path.clone()?;
         let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
-        if m != self.mtime {
-            self.mtime = m;
-            return Some(p);
+        if m == self.mtime {
+            return None;
         }
-        None
+        if p.ends_with("_editing.json") {
+            use std::hash::{Hash, Hasher};
+            if std::fs::metadata(&p).ok()?.len() > 2 * 1024 * 1024 {
+                return None;
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let json = std::fs::read_to_string(&p).ok()?;
+            json.hash(&mut h);
+            let hash = Some(h.finish());
+            if hash == self.preview_hash {
+                self.mtime = m;
+                return None;
+            }
+            let theme = Theme::parse(&json, true)?;
+            self.preview_hash = hash;
+            self.mtime = m;
+            return Some(theme);
+        }
+        let theme = Theme::load(&p)?;
+        self.mtime = m;
+        Some(theme)
     }
 }
 

@@ -2,21 +2,24 @@
 //! A render tick composites the scene and pushes JPEGs to the engine.
 
 use crate::background::BgEngine;
-use crate::display::{EngineHandle, EngineStats};
+use crate::display::EngineHandle;
 use crate::gallery::{Gallery, GalleryAction, Source};
 use crate::render::{Renderer, rotate_rgba};
 use crate::sensors::{SensorHandle, SysSample};
+use crate::theme::Typeface;
 use crate::theme::{
     Align, Background, BarShape, Theme, Widget, WidgetKind, list_themes, themes_dir,
 };
-use crate::theme::{CANVAS_H, CANVAS_W, Typeface};
 use chrono::Timelike;
+#[path = "smart_editor.rs"]
+mod smart_editor;
 
 /// What the user was trying to do when the unsaved-changes dialog
 /// interrupted them — executed on Save/Don't-save, dropped on Cancel.
 enum PendingAction {
     Switch(PathBuf),
     New,
+    SmartStarter,
     OpenGallery,
     GalleryPicked(Source),
     Close,
@@ -30,16 +33,7 @@ use std::time::{Duration, Instant};
 const IMG_FILT: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp"];
 const VID_FILT: &[&str] = &["mp4", "mkv", "webm", "mov", "avi"];
 
-// Segoe MDL2 Assets glyphs (Private Use Area) — Windows' own icon font.
-const ICON_DEL: &str = "\u{E74D}"; // trash
-const ICON_REFRESH: &str = "\u{E72C}"; // refresh
-const ICON_FOLDER: &str = "\u{E8B7}"; // open folder
-const ICON_UNDO: &str = "\u{E7A7}"; // undo
-
-// fixed widget-row metrics inside the locked 250px sidebar —
-// never derived from available_width (that feedback-grew the panel)
-const LABEL_W: f32 = 202.0;
-const ROW_H: f32 = 24.0;
+use crate::editor_style::*;
 
 /// Hit zone on a widget box: interior = move, edges/corners = 8-way resize.
 #[derive(Clone, Copy, PartialEq)]
@@ -91,30 +85,6 @@ fn zone_of(w: &crate::theme::Widget, cx: f32, cy: f32, hz: f32) -> Option<Zone> 
     })
 }
 
-/// Load Segoe MDL2 (icon font, always present on Win10/11) as a fallback
-/// font so PUA icon glyphs render instead of missing-char boxes.
-fn register_icon_font(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    for cand in [
-        r"C:\Windows\Fonts\segmdl2.ttf",
-        r"C:\Windows\Fonts\seguisym.ttf",
-    ] {
-        if let Ok(bytes) = std::fs::read(cand) {
-            fonts
-                .font_data
-                .insert("icons".into(), Arc::new(egui::FontData::from_owned(bytes)));
-            fonts
-                .families
-                .get_mut(&egui::FontFamily::Proportional)
-                .unwrap()
-                .push("icons".into());
-            eprintln!("[ui] icon font: {}", cand);
-            break;
-        }
-    }
-    ctx.set_fonts(fonts);
-}
-
 pub struct EditorApp {
     feed: SensorHandle,
     /// None in editor mode — the headless service owns COM3
@@ -122,6 +92,7 @@ pub struct EditorApp {
     stop: Arc<AtomicBool>,
 
     theme: Theme,
+    pages: smart_editor::PageEditor,
     bg: BgEngine,
     renderer: Renderer,
 
@@ -133,12 +104,16 @@ pub struct EditorApp {
     theme_pick: String,
     drag_mode: Option<(u32, Zone)>,
 
+    sample: SysSample,
     last_gen: u64,
+    last_second: u32,
+    dots: TextureHandle,
+    theme_dir: PathBuf,
     dirty_render: bool,
     dirty_save: bool,
     last_frame_at: Instant,
     status: String,
-    /// cached HKCU Run-key state (read once — not polled per frame)
+    /// Cached logon task state (read once, never polled per frame).
     autorun: bool,
     /// undo history: serialized pre-edit theme snapshots, one per edit
     /// burst (continuous dragging/sliding = one burst). Capped at 64.
@@ -165,35 +140,45 @@ impl EditorApp {
         engine: Option<EngineHandle>,
         stop: Arc<AtomicBool>,
     ) -> Self {
-        register_icon_font(&cc.egui_ctx);
+        install(&cc.egui_ctx);
+        // One small repeating tile, independent of the preview and the LCD.
+        let mut tile = ColorImage::filled([20, 20], CANVAS);
+        for y in 9..=10 {
+            for x in 9..=10 {
+                tile[(x, y)] = Color32::from_rgb(36, 40, 49);
+            }
+        }
+        let dots = cc
+            .egui_ctx
+            .load_texture("workspace", tile, TextureOptions::LINEAR_REPEAT);
         // a preview file outliving its editor means a crash — the headless
         // already ignores it via freshness, but don't let it linger
         let _ = std::fs::remove_file(themes_dir().join("_editing.json"));
         // restore last-used theme if present
-        let mut theme = Theme::default();
         let files = list_themes();
-        if let Some(last) = last_theme_file()
-            && let Some(t) = Theme::load(&last)
-        {
-            theme = t;
-        }
+        let (theme, theme_pick) = last_saved_theme();
         let (cw, ch) = theme.canvas_size();
         let mut bg = BgEngine::new(cw, ch);
         bg.set(&theme.background);
         Self {
+            sample: SysSample::default(),
             feed,
             engine,
+            dots,
+            theme_dir: themes_dir(),
+            last_second: 0,
+            theme_pick,
             stop,
             theme,
+            pages: Default::default(),
             bg,
             renderer: Renderer::new(cw, ch),
             preview: None,
             gallery: None,
             selected: None,
             theme_files: files,
-            theme_pick: String::new(),
             drag_mode: None,
-            last_gen: 0,
+            last_gen: u64::MAX,
             dirty_render: true,
             dirty_save: false,
             last_frame_at: Instant::now() - Duration::from_secs(10),
@@ -240,17 +225,22 @@ impl EditorApp {
         // frames are ONE undoable action. Only a mutation arriving after
         // 700ms of quiet opens a new burst, capturing the frame-start
         // state (pre_frame_json, refreshed in logic() before any ui code).
-        if self.last_mutation.elapsed() > Duration::from_millis(700) {
-            if let Some(j) = &self.pre_frame_json {
-                if self.undo_stack.last() != Some(j) {
-                    self.undo_stack.push(j.clone());
-                    if self.undo_stack.len() > 64 {
-                        self.undo_stack.remove(0);
-                    }
-                }
+        if self.last_mutation.elapsed() > Duration::from_millis(700)
+            && let Some(j) = self.pre_frame_json.take()
+            && self.undo_stack.last() != Some(&j)
+        {
+            self.undo_stack.push(j);
+            // Large smart documents must not multiply their full size by 64.
+            while self.undo_stack.len() > 64
+                || (self.theme.smart.is_some()
+                    && self.undo_stack.len() > 1
+                    && self.undo_stack.iter().map(String::len).sum::<usize>() > 4 * 1024 * 1024)
+            {
+                self.undo_stack.remove(0);
             }
         }
         self.last_mutation = Instant::now();
+        self.pre_frame_json = None;
         self.dirty_render = true;
         self.dirty_save = true;
     }
@@ -265,13 +255,15 @@ impl EditorApp {
         match serde_json::from_str::<Theme>(&j) {
             Ok(t) => {
                 self.theme = t;
+                self.pre_frame_json = None;
+                self.last_mutation = Instant::now() - Duration::from_secs(1);
+                self.pages.restore(&self.theme);
                 let (cw, ch) = self.theme.canvas_size();
                 self.renderer.resize(cw, ch);
                 self.bg = BgEngine::new(cw, ch);
                 self.bg.set(&self.theme.background);
                 self.selected = None;
                 self.drag_mode = None;
-                self.theme_pick.clone_from(&self.theme.name);
                 self.dirty_render = true;
                 self.dirty_save = true;
                 self.status = "Undone".into();
@@ -287,16 +279,29 @@ impl EditorApp {
     /// `_editing.json` instead — so a mistake is never permanent unless
     /// the user deliberately saves it.
     fn save_now(&mut self) {
+        if self.theme.smart.is_some() {
+            let stem = crate::theme::sanitize(&self.theme.name);
+            if !stem.eq_ignore_ascii_case(&self.theme_pick)
+                && self.theme_dir.join(format!("{stem}.json")).exists()
+            {
+                self.status = "Save failed: choose a new name to protect the existing theme".into();
+                return;
+            }
+        }
+        self.pre_frame_json = None;
         match self.theme.save() {
-            Ok(_) => {
-                self.status = format!("saved {}", self.theme.name);
+            Ok(path) => {
+                self.status = format!("Saved {}", self.theme.name);
+                self.theme_pick = file_stem(&path);
+                crate::theme::write_last_theme(&self.theme.name);
                 self.dirty_save = false;
+                self.pages.pin = false;
                 self.theme_files = list_themes();
                 // saved file now matches the editor — preview redundant
-                let _ = std::fs::remove_file(themes_dir().join("_editing.json"));
+                self.discard_preview();
             }
             Err(e) => {
-                self.status = format!("save failed: {e}");
+                self.status = format!("Save failed: {e}");
             }
         }
     }
@@ -304,32 +309,53 @@ impl EditorApp {
     /// Drop the live-preview channel — used when edits are discarded or
     /// the editor exits. The theme file itself was never touched.
     fn discard_preview(&mut self) {
-        let _ = std::fs::remove_file(themes_dir().join("_editing.json"));
+        let _ = std::fs::remove_file(self.theme_dir.join("_editing.json"));
     }
 
     fn new_theme(&mut self) {
-        let name = format!("{} copy", self.theme.name);
-        self.theme = Theme::default();
-        self.theme.name = name;
-        self.renderer.resize(CANVAS_W, CANVAS_H);
-        self.bg = BgEngine::new(CANVAS_W, CANVAS_H);
+        let theme = Theme {
+            name: format!("{} copy", self.theme.name),
+            ..Theme::default()
+        };
+        self.replace_theme(theme, String::new());
+        self.mark_dirty();
+    }
+
+    fn replace_theme(&mut self, theme: Theme, stem: String) {
+        if self.pages.pin {
+            self.discard_preview();
+        }
+        self.pages = Default::default();
+        self.theme = theme;
+        self.theme_pick = stem;
+        let (cw, ch) = self.theme.canvas_size();
+        self.renderer.resize(cw, ch);
+        self.bg = BgEngine::new(cw, ch);
         self.bg.set(&self.theme.background);
         self.selected = None;
         self.drag_mode = None;
         self.undo_stack.clear();
         self.last_mutation = Instant::now() - Duration::from_secs(60);
-        // the copy exists only in memory (and the live preview) until the
-        // user explicitly saves it
-        self.mark_dirty();
+        // The previous frame's undo snapshot belongs to a different file.
+        self.pre_frame_json = None;
+        self.dirty_render = true;
+        self.dirty_save = false;
+        self.status.clear();
     }
 
     fn open_gallery(&mut self) {
         self.theme_files = list_themes();
         self.gallery = Some(Gallery::new(
             &self.theme_files,
-            self.feed.latest(),
+            self.sample.clone(),
             self.now_secs(),
         ));
+    }
+
+    fn open_theme_folder(&self) {
+        let _ = std::process::Command::new(crate::deps::windir("explorer.exe"))
+            .arg(&self.theme_dir)
+            .spawn();
     }
 
     fn apply_gallery(&mut self, source: Source) {
@@ -350,6 +376,7 @@ impl EditorApp {
         match self.pending.take() {
             Some(PendingAction::Switch(p)) => self.load_theme(&p),
             Some(PendingAction::New) => self.new_theme(),
+            Some(PendingAction::SmartStarter) => self.smart_starter(),
             Some(PendingAction::OpenGallery) => self.open_gallery(),
             Some(PendingAction::GalleryPicked(src)) => self.apply_gallery(src),
             Some(PendingAction::Close) => {
@@ -362,112 +389,99 @@ impl EditorApp {
     /// Modal delete confirmation — permanent, removes the theme JSON and
     /// its localized media. Never offered for the open theme or originals.
     fn delete_dialog(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.confirm_delete.clone() else {
+        let Some(path) = &self.confirm_delete else {
             return;
         };
-        let name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let mut choice = None;
-        egui::Window::new("Delete theme")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!("Delete \"{name}\" permanently?"));
-                ui.small("The theme file and its background media will be removed.");
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let del = egui::Button::new(RichText::new("Delete").strong())
-                        .fill(Color32::from_rgb(120, 40, 40));
-                    if ui.add(del).clicked() {
-                        choice = Some(0);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        choice = Some(1);
-                    }
-                });
-            });
-        match choice {
-            Some(0) => {
-                let n = crate::theme::delete_theme_files(&path);
-                self.status = format!("Deleted {name} ({n} file{})", if n == 1 { "" } else { "s" });
-                self.confirm_delete = None;
-                self.theme_files = list_themes();
-                // tiles are an open-time snapshot — the dead tile must go
-                if self.gallery.is_some() {
-                    self.open_gallery();
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let response = dialog("delete_theme").show(ctx, |ui| {
+            ui.set_width(350.0);
+            ui.heading("Delete theme?");
+            ui.label(format!(
+                "“{name}” and its background media will be permanently removed."
+            ));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Delete theme").color(CANVAS)).fill(DANGER),
+                    )
+                    .clicked()
+                {
+                    return Some(true);
                 }
+                ui.button("Cancel").clicked().then_some(false)
+            })
+            .inner
+        });
+        if response.inner == Some(true) {
+            let n = crate::theme::delete_theme_files(path);
+            self.status = format!("Deleted {name} ({n} file{})", if n == 1 { "" } else { "s" });
+            self.confirm_delete = None;
+            if self.gallery.is_some() {
+                self.open_gallery();
+            } else {
+                self.theme_files = list_themes();
             }
-            Some(1) => {
-                self.confirm_delete = None;
-            }
-            _ => {}
+        } else if response.inner == Some(false) || response.should_close() {
+            self.confirm_delete = None;
         }
     }
 
-    /// Modal "unsaved changes" prompt — Save / Don't save / Cancel.
     fn unsaved_dialog(&mut self, ctx: &egui::Context) {
         if self.pending.is_none() {
             return;
         }
-        let mut choice = None;
-        egui::Window::new("Unsaved changes")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "Theme \"{}\" has unsaved changes.",
-                    self.theme.name
-                ));
-                ui.small("Save to keep them, or they will be lost.");
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Save").strong()).clicked() {
-                        choice = Some(0);
-                    }
-                    if ui.button("Don't save").clicked() {
-                        choice = Some(1);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        choice = Some(2);
-                    }
-                });
-            });
-        match choice {
-            Some(0) => {
-                self.save_now();
-                self.take_pending(ctx);
+        let response = dialog("unsaved").show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.heading("Save changes?");
+            ui.label(format!(
+                "You have unsaved changes to “{}”.",
+                self.theme.name
+            ));
+            if self.status.starts_with("Save failed") {
+                ui.colored_label(DANGER, &self.status);
             }
-            Some(1) => {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(primary("Save")).clicked() {
+                    return Some(true);
+                }
+                if ui.button("Don't save").clicked() {
+                    return Some(false);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.pending = None;
+                }
+                None
+            })
+            .inner
+        });
+        match response.inner {
+            Some(true) => {
+                self.save_now();
+                if !self.dirty_save {
+                    self.take_pending(ctx);
+                }
+            }
+            Some(false) => {
                 self.discard_preview();
                 self.dirty_save = false;
+                // Dismissing the gallery without opening a tile must not
+                // bring a discarded draft back into the editor.
+                if matches!(self.pending, Some(PendingAction::OpenGallery)) {
+                    let (theme, stem) = last_saved_theme();
+                    self.replace_theme(theme, stem);
+                }
                 self.take_pending(ctx);
             }
-            Some(2) => {
-                self.pending = None;
-            }
-            _ => {}
+            None if response.should_close() => self.pending = None,
+            None => {}
         }
     }
 
     fn load_theme(&mut self, path: &PathBuf) {
         if let Some(t) = Theme::load(path) {
-            self.theme = t;
-            let (cw, ch) = self.theme.canvas_size();
-            self.renderer.resize(cw, ch);
-            self.bg = BgEngine::new(cw, ch);
-            self.bg.set(&self.theme.background);
-            self.selected = None;
-            self.drag_mode = None;
-            // undo history belongs to the previous theme's editing session
-            self.undo_stack.clear();
-            self.last_mutation = Instant::now() - Duration::from_secs(60);
-            self.dirty_render = true;
-            self.dirty_save = false;
-            self.theme_pick.clone_from(&self.theme.name);
+            self.replace_theme(t, file_stem(path));
             crate::theme::write_last_theme(&self.theme.name);
             self.status = format!("Loaded {}", self.theme.name);
         } else {
@@ -476,14 +490,23 @@ impl EditorApp {
     }
 
     /// one render tick → preview texture + device frame
-    fn render_tick(&mut self, ctx: &egui::Context) {
-        let sample = self.feed.latest();
-        let now = self.now_secs();
-        let grows = self.renderer.draw(&self.theme, &mut self.bg, &sample, now);
+    fn render_tick(&mut self, ctx: &egui::Context, now: f64) {
+        let grows = self.renderer.draw(
+            self.theme.layout(self.pages.edit),
+            &mut self.bg,
+            &self.sample,
+            now,
+        );
         // persist auto-grown boxes (box always wraps its text)
         if !grows.is_empty() {
+            self.pre_frame_json = None;
             for (id, bw, bh) in grows {
-                if let Some(w) = self.theme.widgets.iter_mut().find(|x| x.id == id) {
+                if let Some(w) = self
+                    .theme
+                    .layout_mut(self.pages.edit)
+                    .iter_mut()
+                    .find(|x| x.id == id)
+                {
                     if bw > w.w {
                         w.w = bw;
                     }
@@ -528,34 +551,46 @@ impl EditorApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top")
-            .frame(egui::Frame::side_top_panel(ui.style()))
+            .frame(panel(TOOLBAR, 16, 12))
             .resizable(false)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading(RichText::new("OcyDash").strong());
+                    ui.set_height(34.0);
+                    let compact = ui.available_width() < 975.0;
+                    let (mark, _) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_stroke(mark.center(), 10.5, (5.0, ACCENT));
+                    ui.label(RichText::new("OcyDash").heading().size(21.0));
+                    ui.add_space(if compact { 2.0 } else { 14.0 });
                     ui.separator();
 
-                    ui.label("Theme:");
-                    let name_resp = ui
-                        .add(egui::TextEdit::singleline(&mut self.theme.name).desired_width(120.0));
-                    if name_resp.changed() {
+                    if !compact {
+                        ui.label(RichText::new("Theme").color(MUTED));
+                    }
+                    let name = egui::TextEdit::singleline(&mut self.theme.name)
+                        .hint_text("Theme name")
+                        .margin(egui::Margin::symmetric(9, 6))
+                        .desired_width(if compact { 114.0 } else { 168.0 });
+                    if ui.add(name).on_hover_text("Edit theme name").changed() {
                         self.mark_dirty();
                     }
+                    let star = if self.dirty_save { "*" } else { " " };
+                    ui.label(RichText::new(star).heading().size(20.0).color(WARNING))
+                        .on_hover_text("Unsaved changes • Save with Ctrl+S");
                     egui::ComboBox::from_id_salt("theme_pick")
-                        .selected_text(if self.theme_pick.is_empty() {
-                            "load…".to_string()
-                        } else {
-                            self.theme_pick.clone()
-                        })
+                        .selected_text("Open theme")
+                        .width(122.0)
                         .show_ui(ui, |ui| {
+                            if self.theme_files.is_empty() {
+                                ui.weak("No saved themes");
+                            }
                             let mut picked = None;
                             for p in &self.theme_files {
-                                let n = p
-                                    .file_stem()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .to_string();
-                                if ui.selectable_label(false, &n).clicked() {
+                                let n = p.file_stem().unwrap_or_default().to_string_lossy();
+                                if ui
+                                    .selectable_label(self.theme_pick == n, n.as_ref())
+                                    .clicked()
+                                {
                                     picked = Some(p.clone());
                                 }
                             }
@@ -568,89 +603,63 @@ impl EditorApp {
                             }
                         });
                     if ui
-                        .button(ICON_REFRESH)
+                        .add(tool("\u{e72c}"))
                         .on_hover_text("Rescan theme folder")
                         .clicked()
                     {
                         self.theme_files = list_themes();
                     }
-                    // dirty marker — the asterisk beside the name is the
-                    // universal "modified, not yet committed" sign
-                    if self.dirty_save {
-                        ui.label(
-                            RichText::new("*")
-                                .strong()
-                                .size(22.0)
-                                .color(Color32::from_rgb(240, 180, 60)),
-                        )
-                        .on_hover_text("Unsaved changes — nothing is written to the theme file until you Save (Ctrl+S)");
-                    }
-                    let save_txt = if self.dirty_save {
-                        RichText::new("Save").strong()
-                    } else {
-                        RichText::new("Save")
-                    };
                     if ui
-                        .button(save_txt)
-                        .on_hover_text("Write the theme file (Ctrl+S)")
-                        .clicked()
-                    {
-                        self.save_now();
-                    }
-                    if ui.button("New").clicked() {
-                        if self.dirty_save {
-                            self.pending = Some(PendingAction::New);
-                        } else {
-                            self.new_theme();
-                        }
-                    }
-                    if ui
-                        .add_enabled(!self.undo_stack.is_empty(), egui::Button::new(ICON_UNDO))
-                        .on_hover_text(format!(
-                            "Undo (Ctrl+Z) — {} step{}",
-                            self.undo_stack.len(),
-                            if self.undo_stack.len() == 1 { "" } else { "s" }
-                        ))
-                        .clicked()
-                    {
-                        self.undo();
-                    }
-
-                    if ui
-                        .button(ICON_FOLDER)
+                        .add(tool(FOLDER))
                         .on_hover_text("Open themes folder")
                         .clicked()
                     {
-                        let _ = std::process::Command::new(crate::deps::windir("explorer.exe"))
-                            .arg(themes_dir())
-                            .spawn();
+                        self.open_theme_folder();
                     }
-
-                    ui.separator();
-                    ui.label("Rotate:");
-                    for d in [0u16, 90, 180, 270] {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .selectable_label(self.theme.rotation == d, format!("{d}°"))
+                            .add(primary("\u{e74e}   Save"))
+                            .on_hover_text("Save theme (Ctrl+S)")
                             .clicked()
                         {
-                            self.apply_rotation(d);
+                            self.save_now();
                         }
-                    }
-
-                    // right-aligned: HKCU Run-key toggle for the headless service
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.checkbox(&mut self.autorun, "Run on startup").changed() {
-                            match crate::startup::set(self.autorun) {
-                                Ok(()) => {
-                                    self.status = format!(
-                                        "startup {}",
-                                        if self.autorun { "enabled" } else { "disabled" }
-                                    );
-                                }
-                                Err(e) => {
-                                    self.autorun = !self.autorun;
-                                    self.status = format!("startup failed: {e}");
-                                }
+                        if ui
+                            .add_enabled(!self.undo_stack.is_empty(), tool("\u{e7a7}"))
+                            .on_hover_text(format!(
+                                "Undo (Ctrl+Z) • {} available",
+                                self.undo_stack.len()
+                            ))
+                            .clicked()
+                        {
+                            self.undo();
+                        }
+                        ui.separator();
+                        if ui
+                            .add(
+                                egui::Button::new("\u{e710}   New")
+                                    .min_size(egui::vec2(74.0, 34.0)),
+                            )
+                            .clicked()
+                        {
+                            if self.dirty_save {
+                                self.pending = Some(PendingAction::New);
+                            } else {
+                                self.new_theme();
+                            }
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("\u{e8a9}   Gallery")
+                                    .min_size(egui::vec2(94.0, 34.0)),
+                            )
+                            .on_hover_text("Browse saved themes and originals")
+                            .clicked()
+                        {
+                            if self.dirty_save {
+                                self.pending = Some(PendingAction::OpenGallery);
+                            } else {
+                                self.open_gallery();
                             }
                         }
                     });
@@ -662,7 +671,7 @@ impl EditorApp {
         let Some(gallery) = &mut self.gallery else {
             return;
         };
-        let picked = gallery.show(ctx, &self.theme.name);
+        let picked = gallery.show(ctx, &self.theme_pick);
         // picking a theme closes the gallery; deleting tiles keeps it
         // open — the user is usually cleaning up several at once
         if !gallery.open || matches!(picked, Some(GalleryAction::Open(_))) {
@@ -685,485 +694,260 @@ impl EditorApp {
 
     fn left_panel(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("left")
-            .frame(egui::Frame::side_top_panel(ui.style()))
+            .frame(panel(PANEL, 14, 12))
             .exact_size(250.0)
             .resizable(false)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if ui
-                        .add_sized(
-                            [220.0, 32.0],
-                            egui::Button::new(RichText::new("Theme gallery").strong()),
-                        )
-                        .clicked()
-                    {
-                        if self.dirty_save {
-                            self.pending = Some(PendingAction::OpenGallery);
-                        } else {
-                            self.open_gallery();
-                        }
-                    }
-                    ui.add_space(8.0);
-                    ui.heading("Background");
-                    let is_color = matches!(self.theme.background, Background::Color { .. });
-                    if ui.selectable_label(is_color, "Solid color").clicked() && !is_color {
-                        self.set_background(Background::Color { color: [8, 10, 16] });
-                    }
-                    if let Background::Color { color } = &mut self.theme.background {
-                        let mut c = *color;
-                        if ui.color_edit_button_srgb(&mut c).changed() {
-                            *color = c;
-                            self.mark_dirty();
-                        }
-                    }
-                    let is_img = matches!(self.theme.background, Background::Image { .. });
-                    if ui.selectable_label(is_img, "Image / GIF").clicked()
-                        && let Some(p) = rfd::FileDialog::new()
-                            .add_filter("image", IMG_FILT)
-                            .pick_file()
-                    {
-                        self.set_background(Background::Image {
-                            path: p.to_string_lossy().into(),
+                egui::ScrollArea::vertical()
+                    .id_salt("layers")
+                    .show(ui, |ui| {
+                        title(ui, "\u{e91b}", "Background");
+                        let bg = &self.theme.background;
+                        let solid = matches!(bg, Background::Color { .. });
+                        let image = matches!(bg, Background::Image { .. });
+                        let video = matches!(bg, Background::Video { .. });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            if option(ui, solid, "Color", 58.0) && !solid {
+                                self.set_background(Background::Color { color: [8, 10, 16] });
+                            }
+                            if option(ui, image, "Image / GIF", 90.0)
+                                && let Some(path) = pick_media("image", IMG_FILT)
+                            {
+                                self.set_background(Background::Image { path });
+                            }
+                            if option(ui, video, "Video", 59.0)
+                                && let Some(path) = pick_media("video", VID_FILT)
+                            {
+                                self.set_background(Background::Video { path, fps: 15 });
+                            }
                         });
-                    }
-                    let is_vid = matches!(self.theme.background, Background::Video { .. });
-                    if ui.selectable_label(is_vid, "Video").clicked()
-                        && let Some(p) = rfd::FileDialog::new()
-                            .add_filter("video", VID_FILT)
-                            .pick_file()
-                    {
-                        self.set_background(Background::Video {
-                            path: p.to_string_lossy().into(),
-                            fps: 15,
-                        });
-                    }
 
-                    // file/fps editors for current bg (no &mut self inside match)
-                    let mut pending: Option<Background> = None;
-                    match &mut self.theme.background {
-                        Background::Image { path } => {
-                            ui.horizontal(|ui| {
-                                if ui.button("…").on_hover_text("change file").clicked()
-                                    && let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("image", IMG_FILT)
-                                        .pick_file()
+                        let mut pending = None;
+                        let mut fps_changed = false;
+                        match &mut self.theme.background {
+                            Background::Color { color } => {
+                                let mut rgb = *color;
+                                if ui.horizontal(|ui| swatch(ui, &mut rgb)).inner {
+                                    pending = Some(Background::Color { color: rgb });
+                                }
+                            }
+                            Background::Image { path } => {
+                                if media_row(ui, path)
+                                    && let Some(path) = pick_media("image", IMG_FILT)
                                 {
-                                    pending = Some(Background::Image {
-                                        path: p.to_string_lossy().into(),
+                                    pending = Some(Background::Image { path });
+                                }
+                            }
+                            Background::Video { path, fps } => {
+                                let file = media_row(ui, path)
+                                    .then(|| pick_media("video", VID_FILT))
+                                    .flatten();
+                                let r = ui.add(egui::Slider::new(fps, 1..=30).text("FPS"));
+                                fps_changed = r.changed();
+                                // Keep one decoder while dragging, then commit the new rate.
+                                if file.is_some()
+                                    || r.drag_stopped()
+                                    || (fps_changed && !r.dragged())
+                                {
+                                    pending = Some(Background::Video {
+                                        path: file.unwrap_or_else(|| path.clone()),
+                                        fps: *fps,
                                     });
                                 }
-                                ui.small(short_path(path));
-                            });
-                        }
-                        Background::Video { path, fps } => {
-                            let mut f = *fps;
-                            let mut fpath = None;
-                            ui.horizontal(|ui| {
-                                if ui.button("…").on_hover_text("change file").clicked()
-                                    && let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("video", VID_FILT)
-                                        .pick_file()
-                                {
-                                    fpath = Some(p.to_string_lossy().into_owned());
-                                }
-                                ui.small(short_path(path));
-                            });
-                            let r = ui.add(egui::Slider::new(&mut f, 1..=30).text("fps"));
-                            if r.changed() {
-                                *fps = f;
-                                self.dirty_save = true;
-                            }
-                            // rebuild the ffmpeg pipe only when the drag ends
-                            if fpath.is_some() || r.drag_stopped() {
-                                pending = Some(Background::Video {
-                                    path: fpath.unwrap_or_else(|| path.clone()),
-                                    fps: f,
-                                });
                             }
                         }
-                        Background::Color { .. } => {}
-                    }
-                    if let Some(bg) = pending {
-                        self.set_background(bg);
-                    }
-                    if let Some(e) = &self.bg.err {
-                        ui.colored_label(Color32::YELLOW, e.clone());
-                    }
+                        if let Some(bg) = pending {
+                            self.set_background(bg);
+                        } else if fps_changed {
+                            self.mark_dirty();
+                        }
+                        if let Some(e) = &self.bg.err {
+                            ui.colored_label(WARNING, e);
+                        }
 
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.heading("Widgets");
-                    egui::ComboBox::from_label("add…").show_ui(ui, |ui| {
-                        for (label, kind) in WidgetKind::ALL {
-                            if ui.selectable_label(false, *label).clicked() {
-                                let id = self.theme.alloc_id();
-                                let mut w = Widget::new(id, kind.clone());
-                                // spawn centered on the canvas
-                                let (cw, ch) = self.theme.canvas_size();
-                                w.x = cw as f32 / 2.0 - w.w / 2.0;
-                                w.y = ch as f32 / 2.0 - w.h / 2.0;
-                                self.theme.widgets.push(w);
-                                self.selected = Some(id);
-                                self.mark_dirty();
-                            }
+                        ui.add_space(5.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            title(ui, "\u{e81e}", "Widgets");
+                            ui.weak(self.theme.layout(self.pages.edit).len().to_string());
+                        });
+                        egui::ComboBox::from_id_salt("add_widget")
+                            .width(216.0)
+                            .height(360.0)
+                            .selected_text(RichText::new("\u{e710}    Add widget").color(ACCENT))
+                            .show_ui(ui, |ui| {
+                                for (label, kind) in WidgetKind::ALL {
+                                    if ui.selectable_label(false, *label).clicked() {
+                                        let id = self.theme.alloc_id();
+                                        let mut w = Widget::new(id, kind.clone());
+                                        let (cw, ch) = self.theme.canvas_size();
+                                        w.x = (cw as f32 - w.w) / 2.0;
+                                        w.y = (ch as f32 - w.h) / 2.0;
+                                        self.theme.layout_mut(self.pages.edit).push(w);
+                                        self.selected = Some(id);
+                                        self.mark_dirty();
+                                    }
+                                }
+                            });
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 3.0);
+                        if self.theme.layout(self.pages.edit).is_empty() {
+                            ui.add_space(8.0);
+                            ui.weak("Add a widget to start editing.");
+                        }
+                        let mut to_delete = None;
+                        for w in self.theme.layout(self.pages.edit) {
+                            ui.push_id(w.id, |ui| {
+                                ui.horizontal(|ui| {
+                                    let selected = self.selected == Some(w.id);
+                                    if widget_row(ui, w, selected) {
+                                        self.selected = (!selected).then_some(w.id);
+                                    }
+                                    if ui.add(tool(TRASH)).on_hover_text("Delete widget").clicked()
+                                    {
+                                        to_delete = Some(w.id);
+                                    }
+                                });
+                            });
+                        }
+                        if let Some(id) = to_delete {
+                            self.delete_widget(id);
                         }
                     });
-
-                    ui.add_space(6.0);
-                    let mut to_delete = None;
-                    let mut sel_toggle = None;
-                    let ids: Vec<u32> = self.theme.widgets.iter().map(|w| w.id).collect();
-                    for id in ids {
-                        let idx = self.theme.widgets.iter().position(|w| w.id == id).unwrap();
-                        let w = &self.theme.widgets[idx];
-                        let label = match &w.kind {
-                            WidgetKind::CustomText { text } if !text.is_empty() => {
-                                format!("{text} · {}", w.id)
-                            }
-                            _ => format!(
-                                "{}{} · {}",
-                                w.kind.label(),
-                                if w.bar { " bar" } else { "" },
-                                w.id
-                            ),
-                        };
-                        let sel = self.selected == Some(id);
-                        ui.horizontal(|ui| {
-                            // fixed-size row rect — selection painted manually so
-                            // text stays left-aligned (Button centres its text)
-                            let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(LABEL_W, ROW_H),
-                                egui::Sense::click(),
-                            );
-                            let radius = egui::CornerRadius::same(4);
-                            if sel {
-                                let v = &ui.visuals().selection;
-                                ui.painter().rect_filled(rect, radius, v.bg_fill);
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    radius,
-                                    v.stroke,
-                                    egui::StrokeKind::Inside,
-                                );
-                            } else if resp.hovered() {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    radius,
-                                    ui.visuals().widgets.hovered.bg_stroke,
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            if resp.clicked() {
-                                sel_toggle = Some(id);
-                            }
-                            // left-aligned text, ellipsis-truncated to the row width
-                            let inner = rect.shrink2(egui::vec2(6.0, 0.0));
-                            let mut row_ui = ui.new_child(
-                                egui::UiBuilder::new()
-                                    .max_rect(inner)
-                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                            );
-                            let tcol = if sel {
-                                egui::Color32::WHITE
-                            } else {
-                                ui.visuals().text_color()
-                            };
-                            row_ui.add(
-                                egui::Label::new(RichText::new(label).color(tcol))
-                                    .halign(egui::Align::Min)
-                                    .truncate(),
-                            );
-                            if ui.small_button(ICON_DEL).clicked() {
-                                to_delete = Some(id);
-                            }
-                        });
-                    }
-                    if let Some(id) = sel_toggle {
-                        self.selected = if self.selected == Some(id) {
-                            None
-                        } else {
-                            Some(id)
-                        };
-                    }
-                    if let Some(id) = to_delete {
-                        self.theme.widgets.retain(|w| w.id != id);
-                        if self.selected == Some(id) {
-                            self.selected = None;
-                        }
-                        self.mark_dirty();
-                    }
-                })
             });
+    }
+
+    fn delete_widget(&mut self, id: u32) {
+        self.theme
+            .layout_mut(self.pages.edit)
+            .retain(|w| w.id != id);
+        if self.selected == Some(id) {
+            self.selected = None;
+        }
+        self.mark_dirty();
     }
 
     fn right_panel(&mut self, ui: &mut egui::Ui) {
+        let max_width = (ui.available_width() - 320.0).max(260.0);
         egui::Panel::right("right")
-            .frame(egui::Frame::side_top_panel(ui.style()))
+            .frame(panel(PANEL, 15, 12))
             .default_size(280.0)
             .min_size(260.0)
+            .max_size(max_width)
             .resizable(true)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("Inspector");
-                    let Some(id) = self.selected else {
-                        ui.label("Click a widget on the canvas\nto select it.");
-                        self.global_controls(ui);
-                        return;
-                    };
-                    let Some(idx) = self.theme.widgets.iter().position(|w| w.id == id) else {
-                        self.selected = None;
-                        return;
-                    };
-                    let mut ch = false;
-                    {
-                        let w = &mut self.theme.widgets[idx];
-                        ui.label(format!("{} (id {})", w.kind.label(), w.id));
-                        ui.add_space(8.0);
-
-                        ui.horizontal(|ui| {
-                            ui.label("x");
-                            ch |= ui.add(egui::DragValue::new(&mut w.x).speed(1.0)).changed();
-                            ui.label("y");
-                            ch |= ui.add(egui::DragValue::new(&mut w.y).speed(1.0)).changed();
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("w");
-                            ch |= ui.add(egui::DragValue::new(&mut w.w).speed(1.0)).changed();
-                            ui.label("h");
-                            ch |= ui.add(egui::DragValue::new(&mut w.h).speed(1.0)).changed();
-                        });
-                        ch |= ui
-                            .add(egui::Slider::new(&mut w.font_size, 8.0..=220.0).text("font px"))
-                            .changed();
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("typeface")
-                                .selected_text(format!("{:?}", w.typeface))
-                                .show_ui(ui, |ui| {
-                                    use Typeface::*;
-                                    for face in [Regular, Bold, Light, Mono, Condensed, Serif] {
-                                        ch |= ui
-                                            .selectable_value(
-                                                &mut w.typeface,
-                                                face,
-                                                format!("{face:?}"),
-                                            )
-                                            .changed();
-                                    }
-                                });
-                            ch |= ui.checkbox(&mut w.shadow, "Shadow").changed();
-                        });
-                        if !w.bar {
-                            ch |= ui
-                                .checkbox(&mut w.fit_text, "Fit text inside box")
-                                .changed();
-                        }
-                        let mut c = w.color;
-                        if ui.color_edit_button_srgb(&mut c).changed() {
-                            w.color = c;
-                            ch = true;
-                        }
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_label("align")
-                                .selected_text(format!("{:?}", w.align))
-                                .show_ui(ui, |ui| {
-                                    for a in [Align::Left, Align::Center, Align::Right] {
-                                        if ui
-                                            .selectable_label(w.align == a, format!("{a:?}"))
-                                            .clicked()
-                                        {
-                                            w.align = a;
-                                            ch = true;
-                                        }
-                                    }
-                                });
-                            ch |= ui.checkbox(&mut w.visible, "visible").changed();
-                        });
-                        ui.horizontal(|ui| {
-                            ch |= ui.checkbox(&mut w.show_unit, "unit").changed();
-                            ch |= ui
-                                .add(egui::Slider::new(&mut w.decimals, 0..=2).text("decimals"))
-                                .changed();
-                        });
-                        match &mut w.kind {
-                            WidgetKind::Clock => {
-                                ch |= ui.checkbox(&mut w.clock_seconds, "Show seconds").changed();
+                title(ui, "\u{e9e9}", "Inspector");
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt(("inspector", self.pages.edit, self.selected)).show(ui, |ui| {
+                    if let Some(id) = self.selected {
+                        if let Some(w) = self.theme.layout_mut(self.pages.edit).iter_mut().find(|w| w.id == id) {
+                            if inspect_widget(ui, w, &self.sample) {
+                                self.mark_dirty();
                             }
-                            // memory-usage text widgets can append their total
-                            // (reuses bar_show_total — meaningless otherwise here)
-                            WidgetKind::RamUsed | WidgetKind::GpuVramUsed => {
-                                ch |= ui
-                                    .checkbox(
-                                        &mut w.bar_show_total,
-                                        "include total (used / total)",
-                                    )
-                                    .changed();
+                            ui.add_space(6.0);
+                            if ui.add(egui::Button::new(RichText::new("\u{e74d}   Delete widget").color(DANGER))).clicked() {
+                                self.delete_widget(id);
                             }
-                            WidgetKind::CustomText { text } => {
-                                ui.label("text:");
-                                ch |= ui.text_edit_singleline(text).changed();
-                            }
-                            WidgetKind::CpuName | WidgetKind::GpuName => {
-                                ui.horizontal(|ui| {
-                                    ui.label("label:");
-                                    ch |= ui.text_edit_singleline(&mut w.text_override).changed();
-                                    if ui.small_button("reset").clicked() {
-                                        w.text_override.clear();
-                                        ch = true;
-                                    }
-                                });
-                                ui.small("blank = auto-detected name");
-                            }
-                            _ => {}
+                        } else {
+                            self.selected = None;
                         }
-
-                        // hardware-linked widgets: manual sensor override
-                        // (0 = Auto heuristic, n>0 = the n-th reported entry)
-                        if let Some(cat) = w.kind.sensor_cat() {
-                            let sample = self.feed.latest();
-                            let list = sample.sensor_list(cat);
-                            ui.horizontal(|ui| {
-                                ui.label("sensor:");
-                                let sel = if w.sensor_idx == 0 {
-                                    "Auto".to_string()
-                                } else {
-                                    list.get(w.sensor_idx - 1)
-                                        .map(|e| e.0.clone())
-                                        .unwrap_or_else(|| "Auto".into())
-                                };
-                                egui::ComboBox::from_id_salt(("sensor_pick", w.id))
-                                    .selected_text(sel)
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_label(w.sensor_idx == 0, "Auto").clicked()
-                                        {
-                                            w.sensor_idx = 0;
-                                            ch = true;
-                                        }
-                                        for (i, (name, _)) in list.iter().enumerate() {
-                                            if ui
-                                                .selectable_label(w.sensor_idx == i + 1, name)
-                                                .clicked()
-                                            {
-                                                w.sensor_idx = i + 1;
-                                                ch = true;
-                                            }
-                                        }
-                                    });
-                            });
-                        }
-
-                        // progress-bar mode (percent widgets only)
-                        if w.supports_bar() {
-                            ui.add_space(8.0);
-                            ui.separator();
-                            ui.heading("Progress bar");
-                            ch |= ui.checkbox(&mut w.bar, "enable bar mode").changed();
-                            if w.bar {
-                                ui.horizontal(|ui| {
-                                    ui.label("shape");
-                                    for (shape, lbl) in [
-                                        (BarShape::Linear, "line"),
-                                        (BarShape::Ring, "ring"),
-                                        (BarShape::Segments, "segments"),
-                                    ] {
-                                        if ui.selectable_label(w.bar_shape == shape, lbl).clicked()
-                                        {
-                                            w.bar_shape = shape;
-                                            ch = true;
-                                        }
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("fill");
-                                    for (i, lbl) in
-                                        ["<25%", "<50%", "<75%", "≥75%"].iter().enumerate()
-                                    {
-                                        ui.vertical(|ui| {
-                                            ch |= ui
-                                                .color_edit_button_srgb(&mut w.bar_fill[i])
-                                                .changed();
-                                            ui.small(*lbl);
-                                        });
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("bg");
-                                    ch |= ui.color_edit_button_srgb(&mut w.bar_bg).changed();
-                                    if w.bar_shape == BarShape::Linear {
-                                        ui.label("border");
-                                        ch |=
-                                            ui.color_edit_button_srgb(&mut w.bar_border).changed();
-                                    }
-                                });
-                                if w.bar_shape == BarShape::Linear {
-                                    ch |= ui
-                                        .checkbox(&mut w.bar_rounded, "rounded corners")
-                                        .changed();
-                                }
-                                ch |= ui.checkbox(&mut w.bar_label, "Show label").changed();
-                                // memory bars can label themselves in real
-                                // units — only they have a used/total pair
-                                if w.bar_label && w.supports_bar_totals() {
-                                    ch |= ui
-                                        .checkbox(
-                                            &mut w.bar_real_value,
-                                            "label: real value instead of %",
-                                        )
-                                        .changed();
-                                    ch |= ui
-                                        .add_enabled(
-                                            w.bar_real_value,
-                                            egui::Checkbox::new(
-                                                &mut w.bar_show_total,
-                                                "include total (used / total)",
-                                            ),
-                                        )
-                                        .changed();
-                                }
-                                ui.small(
-                                "fill color follows the current value; box = exact bar dimensions",
-                            );
-                            }
-                        }
+                    } else {
+                        ui.add_space(4.0);
+                        panel(TOOLBAR, 14, 14).corner_radius(9).stroke((1.0, LINE)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new("\u{e7c9}").color(ACCENT).size(22.0));
+                            ui.label(RichText::new("Select a widget").heading());
+                            ui.weak("Choose a widget in the list or on the canvas to edit its properties.");
+                        });
                     }
-                    if ch {
+
+                    section(ui, "Display settings");
+                    ui.label("JPEG quality");
+                    ui.spacing_mut().slider_width = (ui.available_width() - 65.0).max(95.0);
+                    if ui.add(egui::Slider::new(&mut self.theme.jpeg_quality, 40..=100)).changed() {
                         self.mark_dirty();
                     }
-                    ui.add_space(12.0);
-                    if ui.button("Delete widget").clicked() {
-                        self.theme.widgets.retain(|x| x.id != id);
-                        self.selected = None;
-                        self.mark_dirty();
+                    if ui.add(egui::Button::new("\u{e838}   Open themes folder").frame(false))
+                        .on_hover_text(self.theme_dir.display().to_string()).clicked() {
+                        self.open_theme_folder();
                     }
-
-                    ui.add_space(12.0);
-                    self.global_controls(ui);
-                })
+                    if self.selected.is_none() {
+                        section(ui, "Quick controls");
+                        egui::Grid::new("controls").spacing([18.0, 9.0]).show(ui, |ui| {
+                            for (label, action) in [("Move", "Drag widget"), ("Resize", "Drag handles"), ("Undo", "Ctrl + Z"), ("Save", "Ctrl + S")] {
+                                ui.weak(label);
+                                ui.label(action);
+                                ui.end_row();
+                            }
+                        });
+                    }
+                });
             });
-    }
-
-    fn global_controls(&mut self, ui: &mut egui::Ui) {
-        ui.separator();
-        ui.heading("Global");
-        if ui
-            .add(egui::Slider::new(&mut self.theme.jpeg_quality, 40..=100).text("JPEG quality"))
-            .changed()
-        {
-            self.mark_dirty();
-        }
-        let dir = themes_dir();
-        ui.small(format!("themes: {}", dir.display()));
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(ui.style()))
+            .frame(egui::Frame::new().fill(CANVAS))
             .show(ui, |ui| {
-                let avail = ui.available_size();
+                panel(PANEL, 12, 10).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let width = ui.available_width();
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let name = if width >= 335.0 {
+                            "Smart pages"
+                        } else {
+                            "Pages"
+                        };
+                        if ui
+                            .button(RichText::new(name).color(ACCENT))
+                            .on_hover_text("Create or configure smart pages")
+                            .clicked()
+                        {
+                            self.pages.open = true;
+                        }
+                        if width > 412.0 {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!("{} × {}", self.renderer.w, self.renderer.h))
+                                    .color(MUTED),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().button_padding.x = 6.0;
+                            for d in [270, 180, 90, 0] {
+                                if option(ui, self.theme.rotation == d, &format!("{d}°"), 42.0) {
+                                    self.apply_rotation(d);
+                                }
+                            }
+                            if width > 515.0 {
+                                ui.label(RichText::new("Rotation  ").color(MUTED));
+                            }
+                        });
+                    });
+                    self.page_strip(ui);
+                });
+                let workspace = ui.available_rect_before_wrap();
+                ui.painter().image(
+                    self.dots.id(),
+                    workspace,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, workspace.size() / 20.0),
+                    Color32::WHITE,
+                );
+                let avail = workspace.shrink(22.0).size();
                 let (cw, ch) = (self.renderer.w as f32, self.renderer.h as f32);
-                let scale = (avail.x / cw).min(avail.y / ch).min(2.0).max(0.25);
+                let scale = (avail.x / cw).min(avail.y / ch).clamp(0.25, 2.0);
                 let size = Vec2::new(cw * scale, ch * scale);
-                let rect =
-                    egui::Rect::from_center_size(ui.available_rect_before_wrap().center(), size);
+                let rect = egui::Rect::from_center_size(workspace.center(), size);
+                ui.painter().rect(
+                    rect.expand(7.0),
+                    8,
+                    Color32::from_rgb(7, 8, 11),
+                    (1.0, LINE),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter()
+                    .rect_stroke(rect, 0, (1.0, LINE), egui::StrokeKind::Outside);
                 let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
                 if let Some(tex) = &self.preview {
@@ -1178,7 +962,7 @@ impl EditorApp {
                 }
 
                 // widget outlines — always in un-rotated user space
-                const DOT: f32 = 5.0; // handle dot size (screen px)
+                const DOT: f32 = 7.0; // handle dot size (screen px)
                 let dot_pos = |r: egui::Rect, z: Zone| -> egui::Pos2 {
                     match z {
                         Zone::NW => r.left_top(),
@@ -1192,7 +976,7 @@ impl EditorApp {
                         Zone::Interior => r.center(),
                     }
                 };
-                for w in &self.theme.widgets {
+                for w in self.theme.layout(self.pages.edit) {
                     let r = egui::Rect::from_min_size(
                         rect.min + Vec2::new(w.x * scale, w.y * scale),
                         Vec2::new(w.w * scale, w.h * scale),
@@ -1202,7 +986,7 @@ impl EditorApp {
                         continue;
                     }
                     let col = if sel {
-                        Color32::from_rgb(90, 200, 250)
+                        ACCENT
                     } else {
                         Color32::from_rgba_unmultiplied(120, 120, 140, 90)
                     };
@@ -1238,7 +1022,7 @@ impl EditorApp {
                 // only the interior (move). Topmost wins.
                 let hz = (8.0 / scale).clamp(4.0, 14.0); // edge grab, canvas px
                 let sel_id = self.selected;
-                let widgets = &self.theme.widgets;
+                let widgets = self.theme.layout(self.pages.edit);
                 let hit_test = move |cx: f32, cy: f32| -> Option<(u32, Zone)> {
                     if let Some(id) = sel_id
                         && let Some(w) = widgets.iter().find(|w| w.id == id)
@@ -1269,7 +1053,9 @@ impl EditorApp {
                             hit_test(cx, cy).map(|(_, z)| z)
                         })
                 };
-                if let Some(z) = hover_zone {
+                if let Some(z) = hover_zone
+                    && (resp.hovered() || resp.dragged())
+                {
                     ui.ctx().set_cursor_icon(z.cursor());
                 }
 
@@ -1304,9 +1090,13 @@ impl EditorApp {
                     if let Some((id, z)) = self.drag_mode {
                         const MINW: f32 = 20.0;
                         const MINH: f32 = 16.0;
-                        let sample = self.feed.latest();
                         let now = self.now_secs();
-                        if let Some(w) = self.theme.widgets.iter_mut().find(|w| w.id == id) {
+                        if let Some(w) = self
+                            .theme
+                            .layout_mut(self.pages.edit)
+                            .iter_mut()
+                            .find(|w| w.id == id)
+                        {
                             match z {
                                 Zone::Interior => {
                                     w.x = (w.x + inc.x).max(-w.w + 20.0).min(cw - 20.0);
@@ -1315,20 +1105,20 @@ impl EditorApp {
                                 z => {
                                     let (mut x, mut y, mut ww, mut hh) = (w.x, w.y, w.w, w.h);
                                     if matches!(z, Zone::W | Zone::NW | Zone::SW) {
-                                        let nx = (x + inc.x).clamp(0.0, x + ww - MINW);
+                                        let nx = (x + inc.x).clamp(0.0, (x + ww - MINW).max(0.0));
                                         ww += x - nx;
                                         x = nx;
                                     }
                                     if matches!(z, Zone::E | Zone::NE | Zone::SE) {
-                                        ww = (ww + inc.x).clamp(MINW, cw - x);
+                                        ww = (ww + inc.x).clamp(MINW, (cw - x).max(MINW));
                                     }
                                     if matches!(z, Zone::N | Zone::NW | Zone::NE) {
-                                        let ny = (y + inc.y).clamp(0.0, y + hh - MINH);
+                                        let ny = (y + inc.y).clamp(0.0, (y + hh - MINH).max(0.0));
                                         hh += y - ny;
                                         y = ny;
                                     }
                                     if matches!(z, Zone::S | Zone::SE | Zone::SW) {
-                                        hh = (hh + inc.y).clamp(MINH, ch - y);
+                                        hh = (hh + inc.y).clamp(MINH, (ch - y).max(MINH));
                                     }
                                     w.x = x;
                                     w.y = y;
@@ -1341,7 +1131,7 @@ impl EditorApp {
                                     let txt = if w.bar || w.fit_text {
                                         String::new()
                                     } else {
-                                        w.text(&sample, now)
+                                        w.text(&self.sample, now)
                                     };
                                     if !txt.is_empty() {
                                         let (tw, th) = self.renderer.text_size(
@@ -1369,55 +1159,354 @@ impl EditorApp {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status")
-            .frame(egui::Frame::side_top_panel(ui.style()))
+            .frame(panel(TOOLBAR, 15, 5))
             .resizable(false)
             .show(ui, |ui| {
-                let st: Option<EngineStats> = self.engine.as_ref().map(|e| e.stats());
-                let s: SysSample = self.feed.latest();
+                let s = &self.sample;
                 ui.horizontal(|ui| {
-                    match &st {
-                        Some(st) => {
-                            let (txt, col) = if st.connected {
-                                (
-                                    format!("● {} live", st.port),
-                                    Color32::from_rgb(90, 220, 130),
-                                )
-                            } else {
-                                (
-                                    format!("○ disconnected {}", st.last_err),
-                                    Color32::from_rgb(240, 90, 80),
-                                )
-                            };
-                            ui.colored_label(col, txt);
-                            ui.separator();
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        4.0,
+                        if s.alive { ACCENT } else { WARNING },
+                    );
+                    if s.alive {
+                        ui.small("Sensors live");
+                        ui.separator();
+                        for (key, value) in [
+                            ("CPU", format!("{:.1}°C", s.cpu_tctl)),
+                            ("GPU", format!("{:.1}°C", s.gpu_temp)),
+                            ("CPU load", format!("{:.0}%", s.cpu_load)),
+                            ("Power", format!("{:.0} W", s.cpu_power)),
+                        ] {
+                            ui.label(RichText::new(key).small().color(MUTED));
+                            ui.label(RichText::new(value).monospace().size(12.5));
+                            ui.add_space(4.0);
+                        }
+                    } else {
+                        ui.colored_label(WARNING, "Waiting for sensors");
+                    }
+                    if let Some(engine) = &self.engine {
+                        let st = engine.stats();
+                        if st.connected {
                             ui.small(format!(
-                                "frames {} · jpeg {:.0}KB",
+                                "{} live • {} frames • {:.0} KB",
+                                st.port,
                                 st.frames_sent,
                                 st.last_jpeg_bytes as f32 / 1024.0
                             ));
-                        }
-                        None => {
-                            ui.colored_label(
-                                Color32::from_rgb(140, 170, 240),
-                                format!(
-                                    "{}×{} · device {}°",
-                                    self.renderer.w, self.renderer.h, self.theme.rotation
-                                ),
-                            );
+                        } else {
+                            ui.colored_label(DANGER, format!("Disconnected {}", st.last_err));
                         }
                     }
-                    ui.separator();
-                    ui.small(format!(
-                        "CPU {:.1}°C · GPU {:.1}°C · load {:.0}% · {:.0}W",
-                        s.cpu_tctl, s.gpu_temp, s.cpu_load, s.cpu_power
-                    ));
-                    if !self.status.is_empty() {
-                        ui.separator();
-                        ui.small(self.status.clone());
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.checkbox(&mut self.autorun, "Run on startup").changed() {
+                            match crate::startup::set(self.autorun) {
+                                Ok(()) => {
+                                    self.status = format!(
+                                        "Startup {}",
+                                        if self.autorun { "enabled" } else { "disabled" }
+                                    );
+                                }
+                                Err(e) => {
+                                    self.autorun = !self.autorun;
+                                    self.status = format!("Startup failed: {e}");
+                                }
+                            }
+                        }
+                        if !self.status.is_empty() {
+                            ui.separator();
+                            ui.add(
+                                egui::Label::new(RichText::new(&self.status).small().color(MUTED))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&self.status);
+                        }
+                    });
                 });
             });
     }
+}
+
+fn inspect_widget(ui: &mut egui::Ui, w: &mut Widget, sample: &SysSample) -> bool {
+    let mut ch = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(w.kind.label()).heading().color(ACCENT));
+        ui.weak(format!("#{}", w.id));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ch |= ui.checkbox(&mut w.visible, "Visible").changed();
+        });
+    });
+    section(ui, "Position & size");
+    egui::Grid::new("bounds")
+        .num_columns(4)
+        .min_col_width(17.0)
+        .spacing([8.0, 6.0])
+        .show(ui, |ui| {
+            for (a, b, first, second) in [
+                ("X", "Y", &mut w.x, &mut w.y),
+                ("W", "H", &mut w.w, &mut w.h),
+            ] {
+                for (label, value) in [(a, first), (b, second)] {
+                    ui.weak(label);
+                    ch |= ui
+                        .add_sized([78.0, 28.0], egui::DragValue::new(value).speed(1.0))
+                        .changed();
+                }
+                ui.end_row();
+            }
+        });
+    section(ui, "Typography");
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("typeface")
+            .selected_text(format!("{:?}", w.typeface))
+            .show_ui(ui, |ui| {
+                use Typeface::*;
+                for face in [Regular, Bold, Light, Mono, Condensed, Serif] {
+                    ch |= ui
+                        .selectable_value(&mut w.typeface, face, format!("{face:?}"))
+                        .changed();
+                }
+            });
+        ch |= ui.checkbox(&mut w.shadow, "Shadow").changed();
+    });
+    ch |= ui
+        .add(
+            egui::Slider::new(&mut w.font_size, 8.0..=220.0)
+                .clamping(egui::SliderClamping::Edits)
+                .text("Size (px)"),
+        )
+        .changed();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for (align, label) in [
+            (Align::Left, "Left"),
+            (Align::Center, "Center"),
+            (Align::Right, "Right"),
+        ] {
+            if option(ui, w.align == align, label, 70.0) && w.align != align {
+                w.align = align;
+                ch = true;
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Text color");
+        ch |= swatch(ui, &mut w.color);
+    });
+    if !w.bar {
+        ch |= ui
+            .checkbox(&mut w.fit_text, "Fit text inside box")
+            .changed();
+    }
+
+    section(ui, "Content");
+    ch |= ui.checkbox(&mut w.show_unit, "Show unit").changed();
+    ch |= ui
+        .add(egui::Slider::new(&mut w.decimals, 0..=2).text("Decimals"))
+        .changed();
+    match &mut w.kind {
+        WidgetKind::Clock => {
+            ch |= ui.checkbox(&mut w.clock_seconds, "Show seconds").changed();
+            ch |= ui.checkbox(&mut w.clock_12h, "12-hour clock (AM/PM)").changed();
+            ch |= ui.checkbox(&mut w.calendar_panel, "GT clock & date panel").changed();
+        }
+        WidgetKind::RamUsed | WidgetKind::GpuVramUsed => {
+            ch |= ui
+                .checkbox(&mut w.bar_show_total, "Include total (used / total)")
+                .changed();
+        }
+        WidgetKind::CustomText { text } => {
+            ui.label("Text");
+            ch |= ui
+                .add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY))
+                .changed();
+        }
+        WidgetKind::CpuName | WidgetKind::GpuName => {
+            ui.label("Label");
+            ui.horizontal(|ui| {
+                ch |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut w.text_override)
+                            .hint_text("Auto-detected name")
+                            .desired_width(145.0),
+                    )
+                    .changed();
+                if ui.button("Reset").clicked() {
+                    w.text_override.clear();
+                    ch = true;
+                }
+            });
+        }
+        _ => {}
+    }
+
+    if let Some(cat) = w.kind.sensor_cat() {
+        let list = sample.sensor_list(cat);
+        let sel = w
+            .sensor_idx
+            .checked_sub(1)
+            .and_then(|i| list.get(i))
+            .map_or("Auto", |e| e.0.as_str());
+        ui.label("Sensor");
+        egui::ComboBox::from_id_salt(("sensor_pick", w.id))
+            .width(ui.available_width() - 8.0)
+            .truncate()
+            .selected_text(sel)
+            .show_ui(ui, |ui| {
+                ch |= ui.selectable_value(&mut w.sensor_idx, 0, "Auto").changed();
+                for (i, (name, _)) in list.iter().enumerate() {
+                    ch |= ui
+                        .selectable_value(&mut w.sensor_idx, i + 1, name)
+                        .changed();
+                }
+            })
+            .response
+            .on_hover_text(sel);
+    }
+    if w.supports_bar() {
+        section(ui, "Progress bar");
+        ch |= ui.checkbox(&mut w.bar, "Enable bar mode").changed();
+        if w.bar {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for (shape, label) in [
+                    (BarShape::Linear, "Line"),
+                    (BarShape::Ring, "Ring"),
+                    (BarShape::Segments, "Segments"),
+                ] {
+                    if option(ui, w.bar_shape == shape, label, 62.0) && w.bar_shape != shape {
+                        w.bar_shape = shape;
+                        ch = true;
+                    }
+                }
+            });
+            ui.weak("Fill by value");
+            ui.horizontal(|ui| {
+                for (color, label) in w.bar_fill.iter_mut().zip(["<25%", "<50%", "<75%", "≥75%"])
+                {
+                    ui.vertical(|ui| {
+                        ch |= ui.color_edit_button_srgb(color).changed();
+                        ui.small(label);
+                    });
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Track");
+                ch |= ui.color_edit_button_srgb(&mut w.bar_bg).changed();
+                if w.bar_shape == BarShape::Linear {
+                    ui.label("Border");
+                    ch |= ui.color_edit_button_srgb(&mut w.bar_border).changed();
+                }
+            });
+            if w.bar_shape == BarShape::Linear {
+                ch |= ui.checkbox(&mut w.bar_rounded, "Rounded corners").changed();
+            }
+            ch |= ui.checkbox(&mut w.bar_label, "Show label").changed();
+            if w.bar_label && w.supports_bar_totals() {
+                ch |= ui
+                    .checkbox(&mut w.bar_real_value, "Show GB instead of %")
+                    .changed();
+                ch |= ui
+                    .add_enabled(
+                        w.bar_real_value,
+                        egui::Checkbox::new(&mut w.bar_show_total, "Include total (used / total)"),
+                    )
+                    .changed();
+            }
+        }
+    }
+    ch
+}
+
+fn pick_media(label: &str, extensions: &[&str]) -> Option<String> {
+    rfd::FileDialog::new()
+        .add_filter(label, extensions)
+        .pick_file()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn media_row(ui: &mut egui::Ui, path: &str) -> bool {
+    ui.horizontal(|ui| {
+        let pick = ui.add(tool(FOLDER)).on_hover_text("Change file").clicked();
+        ui.add_sized(
+            [174.0, 28.0],
+            egui::Label::new(short_path(path))
+                .halign(egui::Align::Min)
+                .truncate(),
+        )
+        .on_hover_text(path);
+        pick
+    })
+    .inner
+}
+
+// Fixed row width keeps the locked sidebar independent of its contents.
+fn widget_row(ui: &mut egui::Ui, w: &Widget, selected: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(184.0, 34.0), egui::Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let painter = ui.painter();
+    if selected || response.hovered() {
+        painter.rect_filled(rect, 6, if selected { SELECTED } else { FIELD });
+    }
+    let icon = match &w.kind {
+        _ if !w.visible => "\u{ed1a}",
+        _ if w.bar && w.bar_shape == BarShape::Ring => "\u{ecca}",
+        _ if w.bar => "\u{e9d2}",
+        WidgetKind::Clock => "\u{e823}",
+        WidgetKind::CustomText { .. } | WidgetKind::CpuName | WidgetKind::GpuName => "\u{e8d2}",
+        WidgetKind::CpuTemp | WidgetKind::GpuTemp | WidgetKind::CpuDieTemp => "°C",
+        _ => "\u{e9d9}",
+    };
+    let label = match &w.kind {
+        WidgetKind::CustomText { text } if !text.is_empty() => text.as_str(),
+        _ => w.kind.label(),
+    };
+    let mid = rect.center().y;
+    painter.text(
+        egui::pos2(rect.left() + 17.0, mid),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        egui::FontId::proportional(15.0),
+        if selected { ACCENT } else { MUTED },
+    );
+    let id = painter.text(
+        egui::pos2(rect.right() - 7.0, mid),
+        egui::Align2::RIGHT_CENTER,
+        format!("#{}", w.id),
+        egui::FontId::proportional(12.0),
+        MUTED,
+    );
+    let mut inner = rect;
+    inner.min.x += 33.0;
+    inner.max.x = (id.left() - 5.0).max(inner.min.x);
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let color = if selected {
+        ACCENT
+    } else if w.visible {
+        TEXT
+    } else {
+        MUTED
+    };
+    row.add(
+        egui::Label::new(RichText::new(label).color(color))
+            .selectable(false)
+            .truncate(),
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "{label}{} • #{}",
+            if w.bar { " bar" } else { "" },
+            w.id
+        ))
+        .clicked()
 }
 
 impl eframe::App for EditorApp {
@@ -1431,37 +1520,62 @@ impl eframe::App for EditorApp {
 
         // frame-start snapshot — undo restore point if this frame's ui
         // pass opens a new edit burst (theme serialize is ~50µs, trivial)
-        self.pre_frame_json = serde_json::to_string(&self.theme).ok();
+        if self.pre_frame_json.is_none()
+            && (self.pages.open || self.last_mutation.elapsed() > Duration::from_millis(700))
+        {
+            self.pre_frame_json = serde_json::to_string(&self.theme).ok();
+        }
 
         // Ctrl+Z — but never while a text field owns the keyboard, where
         // egui's own in-field undo must win
         let typing = ctx.memory(|m| m.focused().is_some());
         if !typing
-            && ctx.input(|i| {
-                i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && !i.modifiers.shift
-            })
+            && self.pending.is_none()
+            && self.gallery.is_none()
+            && self.confirm_delete.is_none()
+            && ctx.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.ctrl && !i.modifiers.shift)
         {
             self.undo();
         }
 
-        // re-render when: sensor data changed, theme dirty, bg animating,
-        // or heartbeat so the device keeps receiving frames
+        // The standalone editor shares a sample across the preview, inspector
+        // and status bar. A mouse move alone never requires a new texture.
         let feed_gen = self.feed.generation();
+        let fresh = feed_gen != self.last_gen;
+        if fresh {
+            self.sample = self.feed.latest();
+            self.last_gen = feed_gen;
+        }
+        if let Some(s) = &self.theme.smart {
+            let tick = Instant::now();
+            if fresh {
+                self.pages.live.update(s, tick, self.sample.smart_loads());
+            } else {
+                self.pages.live.expire(tick);
+            }
+        }
         let animated = matches!(
             self.bg.src,
             Some(crate::background::Bg::Animated { .. })
                 | Some(crate::background::Bg::Video { .. })
-        ) || self
-            .theme
-            .widgets
-            .iter()
-            .any(|w| matches!(w.kind, WidgetKind::Clock) && w.visible);
-        let heartbeat = self.last_frame_at.elapsed() > Duration::from_millis(800);
-
-        if self.dirty_render || feed_gen != self.last_gen || animated || heartbeat {
-            self.last_gen = feed_gen;
+        );
+        let now = self.now_secs();
+        let second = now as u32;
+        let heartbeat =
+            self.engine.is_some() && self.last_frame_at.elapsed() > Duration::from_millis(800);
+        if self.dirty_render
+            || readings_changed(
+                self.theme.layout(self.pages.edit),
+                fresh,
+                self.last_second,
+                second,
+            )
+            || heartbeat
+            || self.bg.advance_pending()
+        {
             self.dirty_render = false;
-            self.render_tick(ctx);
+            self.last_second = second;
+            self.render_tick(ctx, now);
         }
 
         // live-preview channel — NOT autosave. While edits are uncommitted,
@@ -1469,9 +1583,16 @@ impl eframe::App for EditorApp {
         // the headless can trust its freshness); the real theme file is
         // written only by an explicit Save. Crash → file goes stale in
         // seconds → the LCD reverts to the last saved state.
-        if self.dirty_save && self.last_preview.elapsed() > Duration::from_millis(1500) {
-            if let Ok(j) = serde_json::to_string(&self.theme) {
-                let _ = std::fs::write(themes_dir().join("_editing.json"), j);
+        if (self.dirty_save || self.pages.pin)
+            && self.last_preview.elapsed() > Duration::from_millis(1500)
+        {
+            let pin = self.pages.pin.then_some(self.pages.edit);
+            if let Ok(j) = self.theme.preview_json(pin) {
+                if let Err(e) =
+                    crate::theme::write_document(&self.theme_dir.join("_editing.json"), &j)
+                {
+                    self.status = format!("Preview failed: {e}");
+                }
             }
             self.last_preview = Instant::now();
         }
@@ -1480,13 +1601,17 @@ impl eframe::App for EditorApp {
         // Re-cancels on EVERY close request while dirty — otherwise a
         // second X click with the dialog open would slip past it.
         if self.dirty_save && ctx.input(|i| i.viewport().close_requested()) {
+            self.pages.open = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.pending.is_none() {
                 self.pending = Some(PendingAction::Close);
             }
         }
 
-        if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) {
+        if self.pending.is_none()
+            && self.confirm_delete.is_none()
+            && ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl)
+        {
             self.save_now();
         }
 
@@ -1503,10 +1628,18 @@ impl eframe::App for EditorApp {
         self.left_panel(ui);
         self.right_panel(ui);
         self.canvas(ui);
-        self.gallery(ui.ctx());
+        if self.pages.open && self.pending.is_none() {
+            self.smart_dialog(ui.ctx());
+        }
+        if self.confirm_delete.is_none() {
+            self.gallery(ui.ctx());
+        }
         // modals last — they must paint above everything else
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
+        if self.dirty_render {
+            ui.ctx().request_repaint();
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1514,7 +1647,6 @@ impl eframe::App for EditorApp {
         if let Some(eng) = &self.engine {
             eng.shutdown();
         }
-        let _ = self.theme.save();
     }
 }
 
@@ -1525,16 +1657,80 @@ fn short_path(p: &str) -> String {
         .unwrap_or_else(|| p.to_string())
 }
 
-/// Persist last-active theme name across launches.
-fn last_theme_file() -> Option<PathBuf> {
+fn readings_changed(widgets: &[Widget], fresh: bool, previous: u32, now: u32) -> bool {
+    if !fresh && previous == now {
+        return false;
+    }
+    widgets.iter().any(|w| {
+        w.visible
+            && match w.kind {
+                WidgetKind::Clock if w.clock_seconds => previous != now,
+                WidgetKind::Clock => previous / 60 != now / 60,
+                _ => fresh && !w.is_static(),
+            }
+    })
+}
+
+fn file_stem(path: &std::path::Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn last_saved_theme() -> (Theme, String) {
     crate::theme::last_theme_path()
+        .and_then(|p| Theme::load(&p).map(|t| (t, file_stem(&p))))
+        .unwrap_or_default()
 }
 
 impl Drop for EditorApp {
     fn drop(&mut self) {
-        crate::theme::write_last_theme(&self.theme.name);
         // never leave a stale live-preview behind — a crash would make it
         // look like discarded edits resurrected
-        let _ = std::fs::remove_file(themes_dir().join("_editing.json"));
+        self.discard_preview();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_tracks_only_visible_dynamic_values() {
+        let mut items = [
+            Widget::new(1, WidgetKind::Clock),
+            Widget::new(2, WidgetKind::CpuTemp),
+        ];
+        assert!(!readings_changed(&items, false, 21, 21));
+        assert!(readings_changed(&items, true, 21, 21));
+        assert!(readings_changed(&items, false, 21, 22));
+        items[0].clock_seconds = false;
+        items[1].visible = false;
+        assert!(!readings_changed(&items, true, 21, 22));
+        assert!(readings_changed(&items, false, 59, 60));
+        assert!(readings_changed(&items, false, 86399, 0));
+        items[1] = Widget::new(2, WidgetKind::CpuName);
+        items[1].text_override = "CPU".into();
+        assert!(!readings_changed(&items, true, 21, 22));
+    }
+
+    #[test]
+    fn inspecting_widgets_preserves_saved_values() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let sample = SysSample::default();
+        for (_, kind) in WidgetKind::ALL {
+            let mut w = Widget::new(7, kind.clone());
+            w.font_size = 275.0; // A drag-resized box can exceed the slider range.
+            w.bar = w.supports_bar();
+            let before = serde_json::to_string(&w).unwrap();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(230.0);
+                assert!(!inspect_widget(ui, &mut w, &sample));
+            });
+            output.textures_delta.clear();
+            assert_eq!(before, serde_json::to_string(&w).unwrap());
+        }
     }
 }

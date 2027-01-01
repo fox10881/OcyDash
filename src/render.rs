@@ -16,7 +16,7 @@ use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use crate::background::BgEngine;
 use crate::protocol::JPEG_MAX_KB;
 use crate::sensors::SysSample;
-use crate::theme::{Align, BarShape, Theme, Typeface, Widget};
+use crate::theme::{Align, BarShape, Typeface, Widget};
 
 #[derive(Clone, Copy)]
 pub struct Rgba(pub u8, pub u8, pub u8);
@@ -571,20 +571,74 @@ impl Renderer {
     /// Returns (id, needed_w, needed_h) for widgets whose box must grow.
     pub fn draw(
         &mut self,
-        theme: &Theme,
+        widgets: &[Widget],
         bg: &mut BgEngine,
         s: &SysSample,
         now_secs: f64,
     ) -> Vec<(u32, f32, f32)> {
         bg.blit(&mut self.px);
-        self.draw_widgets(theme, s, now_secs, None)
+        self.draw_widgets(widgets, s, now_secs, None)
     }
 
     /// Draw only the widgets matching `want_static` into `self.px`
     /// (None = all widgets — the single-pass path).
+    fn draw_calendar_panel(&mut self, w: &Widget, time: &str, date: &str) {
+        let cyan = Rgba(87, 224, 247);
+        let pink = Rgba(255, 155, 226);
+        let white = Rgba(w.color[0], w.color[1], w.color[2]);
+        let sx = w.w / 640.0;
+        let sy = w.h / 289.0;
+        let mut rect = |x: f32, y: f32, width: f32, height: f32, color| {
+            self.fill_rounded(
+                (w.x + x * sx).round() as i32, (w.y + y * sy).round() as i32,
+                (width * sx).round() as i32, (height * sy).round() as i32, 0, color,
+            );
+        };
+        rect(0., 0., 640., 289., Rgba(23, 26, 34));
+        for (x, accent) in [(0., cyan), (320., pink)] {
+            rect(x, 0., 320., 3., accent);
+            rect(x, 286., 320., 3., accent);
+        }
+        for i in 0..3 {
+            let dx = i as f32 * 15.;
+            for row in 0..24 {
+                let offset = row as f32 * 0.4;
+                rect(25. + dx - offset, 207. + row as f32, 9., 1., cyan);
+                rect(606. - dx + offset, 207. + row as f32, 9., 1., pink);
+            }
+        }
+        let mut label = |s: &str, x: f32, y: f32, width: f32, height: f32, size: f32, color| {
+            let mut style = w.clone();
+            style.font_size = size * sx.min(sy);
+            let lay = self.fitted(s, &style, width * sx, height * sy);
+            let left = w.x + x * sx - lay.tw / 2. - lay.min_x;
+            let top = w.y + y * sy - lay.th / 2. - lay.min_y;
+            if w.shadow {
+                self.draw_layout(&lay, left + 2., top + 2., Rgba(0, 0, 0));
+            }
+            self.draw_layout(&lay, left, top, color);
+        };
+        if let Some((hours, minutes)) = time.split_once(':').filter(|_| !w.clock_seconds) {
+            label(hours, 178., 101., 242., 160., w.font_size, cyan);
+            let (minutes, center) = if let Some((digits, period)) = minutes.split_once(' ') {
+                label(period, 320., 164., 47., 23., 27., white);
+                (digits, 87.)
+            } else {
+                (minutes, 101.)
+            };
+            label(":", 320., center, 40., 106., w.font_size * 0.8, white);
+            label(minutes, 462., 101., 242., 160., w.font_size, pink);
+        } else {
+            label(time, 320., 101., 600., 160., w.font_size, white);
+        }
+        label(date, 320., 219., 474., 38., 42., white);
+        label("CPU", 160., 265., 110., 24., 29., cyan);
+        label("GPU", 480., 265., 110., 24., 29., pink);
+    }
+
     fn draw_widgets(
         &mut self,
-        theme: &Theme,
+        widgets: &[Widget],
         s: &SysSample,
         now_secs: f64,
         want_static: Option<bool>,
@@ -592,7 +646,7 @@ impl Renderer {
         const PAD_X: f32 = 16.0;
         const PAD_Y: f32 = 10.0;
         let mut grows = Vec::new();
-        for w in &theme.widgets {
+        for w in widgets {
             if !w.visible {
                 continue;
             }
@@ -610,6 +664,12 @@ impl Renderer {
             }
             let txt = w.text(s, now_secs);
             if txt.is_empty() {
+                continue;
+            }
+            if w.calendar_panel && matches!(w.kind, crate::theme::WidgetKind::Clock)
+                && let Some((time, date)) = txt.split_once('\n')
+            {
+                self.draw_calendar_panel(w, time, date);
                 continue;
             }
             let lay = if w.fit_text {
@@ -651,7 +711,7 @@ impl Renderer {
     /// true exactly on ticks where a new media frame lands.
     pub fn draw_layered(
         &mut self,
-        theme: &Theme,
+        widgets: &[Widget],
         bg: &mut BgEngine,
         s: &SysSample,
         now_secs: f64,
@@ -663,11 +723,11 @@ impl Renderer {
             // blit/layout helpers write to self.px
             std::mem::swap(&mut self.px, &mut self.base_px);
             bg.blit(&mut self.px);
-            grows.extend(self.draw_widgets(theme, s, now_secs, Some(true)));
+            grows.extend(self.draw_widgets(widgets, s, now_secs, Some(true)));
             std::mem::swap(&mut self.px, &mut self.base_px);
         }
         self.px.copy_from_slice(&self.base_px);
-        grows.extend(self.draw_widgets(theme, s, now_secs, Some(false)));
+        grows.extend(self.draw_widgets(widgets, s, now_secs, Some(false)));
         grows
     }
 

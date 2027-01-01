@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "ocydash"
-version = "1.9.1"
+version = "1.11.0"
 dependencies = [
  "chrono",
  "cosmic-text",

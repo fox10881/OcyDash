@@ -109,6 +109,31 @@ It stays honest because OcyDash is built as a **dual-mode architecture**:
 > `HWiNFO64.dll` feeds sensors directly via native FFI, and the vendor's
 > `SystemInfos.exe` helper remains only as a dormant fallback.
 
+## Smart pages
+
+Open **Smart pages** above the canvas. **Create Pulse theme** starts with
+four editable layouts for normal use, CPU load, GPU load and both together.
+**Create smart copy** keeps the current layout as Home in a new theme and
+duplicates it as a starting point for the second page. Edit the duplicate
+to make the change visible. Use **Save** or **Ctrl+S** to keep your work.
+
+- **Pages** adds, duplicates, imports or deletes layouts. Import copies the
+  source theme's Home widgets. All pages share one background and rotation.
+  **Export copy** saves a page as a separate single-page theme.
+- **Conditions** sets CPU or GPU usage thresholds and delays. Pulse enters
+  at 50% CPU or 80% GPU after 10 seconds and releases at 35% CPU or 60% GPU
+  after 20 seconds. You can change every value or add more conditions.
+- Link conditions on **Pages** using **All** or **Any**. Drag pages into
+  priority order. The first matching page wins, with Home as the fallback.
+  Unlinked pages are manual. Missing sensor readings reset the affected rules.
+- **Test rules** simulates loads and elapsed time locally. **Pin to LCD**
+  temporarily displays the page you're editing. Saving, closing the editor
+  or letting the preview expire restores automatic switching.
+
+The service reuses its sensor feed and renders only the selected layout.
+Single-page themes keep their original format. Use version 1.11 or later
+to edit smart themes, since older editors can discard the additional pages.
+
 ## Theme gallery
 
 OcyDash 1.6.1 keeps the L24 JPEG stream at 4:2:0 at every quality setting.

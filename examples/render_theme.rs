@@ -214,7 +214,7 @@ fn main() {
     };
     // clock widgets show this fixed time: 21:47:36
     let now = 21.0 * 3600.0 + 47.0 * 60.0 + 36.0;
-    r.draw_layered(&t, &mut bg, &sample, now, true);
+    r.draw_layered(&t.widgets, &mut bg, &sample, now, true);
 
     let mut jpg = Vec::new();
     if !r.encode_jpeg(t.jpeg_quality.clamp(40, 100), &r.px, cw, ch, &mut jpg) {
@@ -324,11 +324,11 @@ fn gallery_round_trip() {
             .enumerate()
         {
             let now = 78456.0;
-            assert!(renderer.draw(&t, &mut bg, sample, now).is_empty());
+            assert!(renderer.draw(&t.widgets, &mut bg, sample, now).is_empty());
             let editor = renderer.px.clone();
             assert!(
                 renderer
-                    .draw_layered(&t, &mut bg, sample, now, idx == 0)
+                    .draw_layered(&t.widgets, &mut bg, sample, now, idx == 0)
                     .is_empty()
             );
             assert!(
@@ -383,7 +383,7 @@ fn check_load_colors(t: &theme::Theme, r: &mut render::Renderer, bg: &mut backgr
         (75, 3),
         (100, 3),
     ] {
-        r.draw_layered(t, bg, &load_sample(pct), 0.0, pct == 24);
+        r.draw_layered(&t.widgets, bg, &load_sample(pct), 0.0, pct == 24);
         for w in &bars {
             // Probe inside the first filled segment, away from antialiased edges.
             let (x, y) = if w.bar_shape == theme::BarShape::Ring {

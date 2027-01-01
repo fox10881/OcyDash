@@ -1,10 +1,13 @@
 //! A snapshot of the saved themes at gallery open time, plus the factory designs.
 use crate::background::BgEngine;
+use crate::editor_style::{
+    ACCENT, CANVAS, DANGER, LINE, MUTED, TOOLBAR, TRASH, dialog, title, tool,
+};
 use crate::presets::{GALLERY, Preset};
 use crate::render::Renderer;
 use crate::sensors::SysSample;
 use crate::theme::{Background, Theme};
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, Vec2};
+use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions, Vec2};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
@@ -34,6 +37,7 @@ pub enum GalleryAction {
 
 struct Tile {
     source: Source,
+    pages: usize,
     texture: Option<TextureHandle>,
     note: &'static str,
 }
@@ -49,19 +53,21 @@ fn catalog(files: &[PathBuf]) -> Vec<Tile> {
         .chain(originals)
         .map(|source| Tile {
             source,
+            pages: 1,
             texture: None,
             note: "Loading…",
         })
         .collect()
 }
 
-type Preview = Result<(ColorImage, &'static str), &'static str>;
+type Preview = Result<(ColorImage, &'static str, usize), &'static str>;
 
 fn preview(source: &Source, r: &mut Renderer, sample: &SysSample, now: f64) -> Preview {
-    let (img, note) = match source {
+    let (img, note, pages) = match source {
         Source::Original(preset) => (
             image::load_from_memory(preset.preview).map_err(|_| "Preview unavailable")?,
             "Original",
+            1,
         ),
         Source::Saved(path) => {
             let t = Theme::load(path).ok_or("Cannot read theme")?;
@@ -78,15 +84,23 @@ fn preview(source: &Source, r: &mut Renderer, sample: &SysSample, now: f64) -> P
             } else {
                 ""
             };
-            r.draw_layered(&t, &mut bg, sample, now, true);
+            r.draw_layered(&t.widgets, &mut bg, sample, now, true);
             let rgba = image::RgbaImage::from_raw(w as u32, h as u32, r.px.clone())
                 .ok_or("Preview unavailable")?;
-            (image::DynamicImage::ImageRgba8(rgba), note)
+            (
+                image::DynamicImage::ImageRgba8(rgba),
+                note,
+                1 + t.smart.as_ref().map_or(0, |s| s.pages.len()),
+            )
         }
     };
     let small = img.thumbnail(320, 240).into_rgba8();
     let size = [small.width() as usize, small.height() as usize];
-    Ok((ColorImage::from_rgba_unmultiplied(size, &small), note))
+    Ok((
+        ColorImage::from_rgba_unmultiplied(size, &small),
+        note,
+        pages,
+    ))
 }
 
 pub struct Gallery {
@@ -132,7 +146,8 @@ impl Gallery {
             };
             let tile = &mut self.tiles[idx];
             match result {
-                Ok((img, note)) => {
+                Ok((img, note, pages)) => {
+                    tile.pages = pages;
                     tile.texture =
                         Some(ctx.load_texture(tile.source.name(), img, TextureOptions::LINEAR));
                     tile.note = note;
@@ -143,60 +158,79 @@ impl Gallery {
 
         let mut picked = None;
         let count = self.tiles.len();
-        // Leave room for three rows (12 themes) even at the minimum 900×600.
-        let compact = count > 6;
-        let (cols, rows) = if compact { (4, 3) } else { (3, 2) };
+        let (cols, rows) = if count > 6 { (4, 3) } else { (3, 2) };
         let viewport = ctx.content_rect();
-        let width_limit = (viewport.width() - 112.0) / cols as f32;
-        let height_limit = ((viewport.height() - 130.0) / rows as f32 - 32.0) / 0.75;
-        let width = width_limit.min(height_limit).clamp(140.0, 256.0).floor();
+        let width_limit = (viewport.width() - 124.0) / cols as f32;
+        let height_limit = ((viewport.height() - 160.0) / rows as f32 - 48.0) / 0.75;
+        let width = width_limit.min(height_limit).clamp(146.0, 256.0).floor();
         let height = (width * 0.75).floor();
-        let grid_height = (height + 32.0) * rows as f32;
-        egui::Window::new("Theme gallery")
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .resizable(false)
-            .collapsible(false)
-            .open(&mut self.open)
-            .show(ctx, |ui| {
-                ui.set_width((width + 12.0) * cols as f32 + 8.0);
-                ui.set_height(grid_height + 54.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("{count} themes"))
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                    ui.separator();
-                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search themes…").desired_width(210.0));
+        let grid_height = ((height + 48.0) * rows as f32).min(viewport.height() - 156.0);
+        let response = dialog("gallery").show(ctx, |ui| {
+            ui.set_width((width + 12.0) * cols as f32);
+            ui.horizontal(|ui| {
+                title(ui, "\u{e8a9}", "Theme gallery");
+                ui.weak(format!("{count} themes"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(tool("\u{e711}"))
+                        .on_hover_text("Close gallery")
+                        .clicked()
+                    {
+                        self.open = false;
+                    }
                     if !self.search.is_empty() && ui.small_button("Clear").clicked() {
                         self.search.clear();
                     }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text("Search themes…")
+                            .margin(egui::Margin::symmetric(10, 5))
+                            .desired_width(180.0),
+                    );
                 });
-                ui.small("Open a saved theme, or click an original to create an editable copy. Previews use sample readings.");
-                ui.add_space(6.0);
-                let query = self.search.trim().to_lowercase();
-                let filtered: Vec<_> = self.tiles.iter().filter(|tile| {
-                    tile.source.name().to_lowercase().contains(&query)
-                }).collect();
-                egui::ScrollArea::vertical()
-                    .id_salt(("themes", query.is_empty()))
-                    .max_height(grid_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if filtered.is_empty() {
-                            ui.label("No matching themes");
-                        }
-                        for row in filtered.chunks(cols) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 12.0;
-                                for tile in row {
-                                    if let Some(action) = tile.button(ui, current, Vec2::new(width, height)) {
-                                        picked = Some(action);
-                                    }
-                                }
-                            });
-                        }
-                    });
             });
+            ui.weak("Open a saved theme or choose an original to create an editable copy.");
+            ui.add_space(5.0);
+            let query = self.search.trim().to_lowercase();
+            egui::ScrollArea::vertical()
+                .id_salt(("themes", query.is_empty()))
+                .max_height(grid_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
+                    let mut visible = 0;
+                    let mut filtered = self
+                        .tiles
+                        .iter()
+                        .filter(|tile| {
+                            query.is_empty() || tile.source.name().to_lowercase().contains(&query)
+                        })
+                        .peekable();
+                    while filtered.peek().is_some() {
+                        ui.horizontal(|ui| {
+                            for tile in filtered.by_ref().take(cols) {
+                                if let Some(action) =
+                                    tile.button(ui, current, Vec2::new(width, height))
+                                {
+                                    picked = Some(action);
+                                }
+                                visible += 1;
+                            }
+                        });
+                    }
+                    if visible == 0 {
+                        ui.weak("No matching themes");
+                    }
+                });
+            ui.label(
+                egui::RichText::new("Previews use sample readings.")
+                    .small()
+                    .color(MUTED),
+            );
+        });
+        if response.should_close() {
+            self.open = false;
+        }
         picked
     }
 }
@@ -229,10 +263,14 @@ impl Tile {
         let name = self.source.name();
         let active = matches!(self.source, Source::Saved(_)) && name.eq_ignore_ascii_case(current);
         let (rect, response) =
-            ui.allocate_exact_size(size + Vec2::new(0.0, 28.0), egui::Sense::click());
+            ui.allocate_exact_size(size + Vec2::new(0.0, 38.0), egui::Sense::click());
         let image_rect = egui::Rect::from_min_size(rect.min, size);
         let painter = ui.painter();
-        painter.rect_filled(image_rect, 6.0, Color32::from_rgb(15, 18, 23));
+        if !ui.is_rect_visible(rect) {
+            return None;
+        }
+        painter.rect_filled(rect, 9, TOOLBAR);
+        painter.rect_filled(image_rect, 8, CANVAS);
         if let Some(tex) = &self.texture {
             let size = tex.size_vec2();
             let scale = (image_rect.width() / size.x).min(image_rect.height() / size.y);
@@ -247,17 +285,32 @@ impl Tile {
                 ui.visuals().text_color(),
             );
         }
-        let accent = Color32::from_rgb(90, 215, 170);
-        if active || response.hovered() {
-            painter.rect_stroke(image_rect, 6.0, (2.0, accent), egui::StrokeKind::Inside);
+        if self.pages > 1 {
+            let badge =
+                egui::Rect::from_min_size(rect.min + Vec2::splat(6.0), egui::vec2(114.0, 23.0));
+            painter.rect_filled(badge, 5, CANVAS);
+            painter.text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("Smart  •  {} pages", self.pages),
+                egui::FontId::proportional(12.5),
+                ACCENT,
+            );
         }
+        let accent = ACCENT;
+        let border = if active || response.hovered() {
+            (1.5, accent)
+        } else {
+            (1.0, LINE)
+        };
+        painter.rect_stroke(rect, 9, border, egui::StrokeKind::Inside);
         let label = if self.texture.is_none() {
             ""
         } else {
             self.note
         };
         let caption = if active { "Active" } else { label };
-        let y = rect.bottom() - 14.0;
+        let y = rect.bottom() - 19.0;
 
         // delete affordance — bottom-right corner of the caption row, saved
         // themes only (factory originals are embedded, not files). The
@@ -271,21 +324,25 @@ impl Tile {
         let mut del_rect = egui::Rect::NOTHING;
         if saved_path.is_some() {
             del_rect = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - 20.0, y - 9.0),
-                egui::vec2(20.0, 18.0),
+                egui::pos2(rect.right() - 33.0, y - 16.0),
+                egui::vec2(32.0, 32.0),
             );
-            let resp = ui.interact(del_rect, ui.scope_id().with(("del", name)), egui::Sense::click());
+            let resp = ui.interact(
+                del_rect,
+                ui.scope_id().with(("del", name)),
+                egui::Sense::click(),
+            );
             let col = if active {
                 ui.visuals().weak_text_color().gamma_multiply(0.35)
             } else if resp.hovered() {
-                Color32::from_rgb(240, 90, 90)
+                DANGER
             } else {
                 ui.visuals().weak_text_color()
             };
             painter.text(
                 del_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "\u{E74D}",
+                TRASH,
                 egui::FontId::proportional(13.0),
                 col,
             );
@@ -301,9 +358,9 @@ impl Tile {
 
         // caption sits left of the trash icon when there is one
         let caption_right = if saved_path.is_some() {
-            rect.right() - 25.0
+            rect.right() - 34.0
         } else {
-            rect.right()
+            rect.right() - 9.0
         };
         let note = painter.text(
             egui::pos2(caption_right, y),
@@ -318,10 +375,10 @@ impl Tile {
         );
         let clip = egui::Rect::from_min_max(rect.min, egui::pos2(note.left() - 5.0, rect.bottom()));
         painter.with_clip_rect(clip).text(
-            egui::pos2(rect.left(), y),
+            egui::pos2(rect.left() + 9.0, y),
             egui::Align2::LEFT_CENTER,
             name,
-            egui::FontId::proportional(15.0),
+            egui::FontId::proportional(14.0),
             ui.visuals().strong_text_color(),
         );
 

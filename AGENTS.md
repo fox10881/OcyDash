@@ -257,6 +257,28 @@ delete. Tile hit-testing: the delete corner is subtracted from the
 tile-wide open click — never rely on egui's hit ordering for
 overlapping manual interactions.
 
+**Smart pages (since 1.11.0, src/smart.rs):** a theme can carry multiple
+layouts (pages) that the panel flips between by sensor-driven rules.
+Home = the root `widgets` vec; `Page`s live in `theme.smart` — serde
+default keeps legacy single-layout themes working untouched. Each Rule
+has enter/exit thresholds (hysteresis — exit MUST be < enter or the
+page would flap) plus on/off seconds (time debounce — a spike must
+SUSTAIN before the flip). `Switch` owns all runtime state — timers are
+never serialized. Invariants burned into the design:
+- `Switch::sync` preserves in-progress timers across cosmetic edits and
+  preview heartbeats — reconcile only when a rule actually changed.
+- Timers advance only on fresh readings (`STALE` = 5s); a feed gap
+  resets evidence rather than counting as load.
+- First matching page wins; Home (id 0) is the fallback. `any` = OR
+  semantics across the page's rules, default AND.
+- `preview_page` (transient, never saved) lets the editor show a page
+  without the rule engine agreeing — the headless honors it so the LCD
+  matches the editor canvas.
+- Undo snapshots serialize the WHOLE theme including pages, so large
+  smart documents are total-size-capped (4MB) instead of count-capped.
+- `page_copy()` flattens one layout into a plain theme — the gallery's
+  editable-copy path.
+
 Verified live naming (9800X3D + RTX 5070 Ti, fw-bundled HWiNFO):
 - NVIDIA core clock reading is exactly **"GPU Clock"** — "GPU Core
   Clock" does NOT exist (it's an Intel-ism); siblings are GPU Memory /

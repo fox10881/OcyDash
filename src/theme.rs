@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+#[path = "smart.rs"]
+pub mod smart;
+
 /// User-space canvas size (before rotation). Rotation 90/270 swaps these.
 pub const CANVAS_W: usize = 640;
 pub const CANVAS_H: usize = 480;
@@ -24,6 +27,11 @@ pub struct Theme {
     /// monotonically increasing id for new widgets
     #[serde(default)]
     pub next_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart: Option<Box<smart::Smart>>,
+    /// Only honored in the editor's temporary preview channel.
+    #[serde(default, skip_serializing)]
+    pub preview_page: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -207,6 +215,10 @@ pub struct Widget {
     pub fit_text: bool,
     #[serde(default = "df_true")]
     pub clock_seconds: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub calendar_panel: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clock_12h: bool,
     #[serde(default = "df_color")]
     pub color: [u8; 3],
     #[serde(default = "df_true")]
@@ -323,6 +335,8 @@ impl Widget {
             shadow: true,
             fit_text: false,
             clock_seconds: true,
+            calendar_panel: false,
+            clock_12h: false,
             color: df_color(),
             visible: true,
             align: Align::Center,
@@ -584,10 +598,7 @@ impl Widget {
             WidgetKind::GpuVramUsed => {
                 if self.bar_show_total {
                     let unit = if self.show_unit { " GB" } else { "" };
-                    format!(
-                        "{:.*} / {:.*}{}",
-                        d, s.vram_used, d, s.vram_total, unit
-                    )
+                    format!("{:.*} / {:.*}{}", d, s.vram_used, d, s.vram_total, unit)
                 } else {
                     format!(
                         "{:.*}{}",
@@ -637,11 +648,21 @@ impl Widget {
             WidgetKind::Clock => {
                 let t = now_secs as u64;
                 let (h, m) = ((t / 3600) % 24, (t / 60) % 60);
-                if self.clock_seconds {
-                    format!("{h:02}:{m:02}:{:02}", t % 60)
+                let (hour, period) = if self.clock_12h {
+                    ((h + 11) % 12 + 1, if h < 12 { " AM" } else { " PM" })
                 } else {
-                    format!("{h:02}:{m:02}")
+                    (h, "")
+                };
+                let mut time = if self.clock_seconds {
+                    format!("{hour:02}:{m:02}:{:02}{period}", t % 60)
+                } else {
+                    format!("{hour:02}:{m:02}{period}")
+                };
+                if self.calendar_panel {
+                    time.push('\n');
+                    time.push_str(&chrono::Local::now().format("%A  /  %d %b %Y").to_string().to_uppercase());
                 }
+                time
             }
             WidgetKind::CustomText { text } => text.clone(),
         }
@@ -657,6 +678,8 @@ impl Default for Theme {
             background: Background::default(),
             widgets: Vec::new(),
             next_id: 1,
+            smart: None,
+            preview_page: None,
         };
         let mut w = Widget::new(0, WidgetKind::CpuTemp);
         w.x = 170.0;
@@ -718,13 +741,79 @@ pub fn list_themes() -> Vec<PathBuf> {
 }
 
 impl Theme {
+    pub fn preview_json(&self, pin: Option<u32>) -> serde_json::Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Draft<'a> {
+            #[serde(flatten)]
+            theme: &'a Theme,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            preview_page: Option<u32>,
+        }
+        serde_json::to_vec(&Draft {
+            theme: self,
+            preview_page: pin,
+        })
+    }
+
+    pub fn unique_name(base: &str) -> String {
+        let used: Vec<_> = fs::read_dir(themes_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                e.path()
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+            })
+            .collect();
+        let mut name = sanitize(base);
+        if name.trim().is_empty() || name.starts_with('_') {
+            name.insert_str(0, "Theme ");
+        }
+        let mut candidate = name.clone();
+        let mut n = 2;
+        while used.contains(&candidate.to_lowercase()) {
+            candidate = format!("{name} {n}");
+            n += 1;
+        }
+        candidate
+    }
+
     /// Saves the theme JSON after copying any local background media next
     /// to it (`<theme>.<ext>`), so a theme folder is fully self-contained.
     pub fn save(&mut self) -> std::io::Result<PathBuf> {
-        self.localize_background();
         let path = themes_dir().join(format!("{}.json", sanitize(&self.name)));
+        if self.smart.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(std::io::Error::other(
+                "Invalid smart rules or page references",
+            ));
+        }
+        if self.name.trim().is_empty() || self.name.starts_with('_') {
+            return Err(std::io::Error::other(
+                "Choose a non-empty name without a leading underscore",
+            ));
+        }
+        if path.exists()
+            && Self::load(&path).is_none_or(|saved| saved.smart.is_some() != self.smart.is_some())
+        {
+            return Err(std::io::Error::other(
+                "Choose a different name to protect the existing theme",
+            ));
+        }
+        if self.smart.is_some()
+            && serde_json::to_vec_pretty(self)
+                .map_err(std::io::Error::other)?
+                .len()
+                > 2 * 1024 * 1024
+        {
+            return Err(std::io::Error::other("Theme exceeds the 2 MiB file limit"));
+        }
+        self.localize_background();
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(&path, json)?;
+        if json.len() > 2 * 1024 * 1024 {
+            return Err(std::io::Error::other("Theme exceeds the 2 MiB file limit"));
+        }
+        write_document(&path, json.as_bytes())?;
         Ok(path)
     }
 
@@ -781,7 +870,17 @@ impl Theme {
             return None;
         }
         let json = fs::read_to_string(path).ok()?;
-        let mut t: Self = serde_json::from_str(&json).ok()?;
+        Self::parse(&json, path.file_name()? == "_editing.json")
+    }
+
+    pub(crate) fn parse(json: &str, preview: bool) -> Option<Self> {
+        let mut t: Self = serde_json::from_str(json).ok()?;
+        if t.smart.as_ref().is_some_and(|s| !s.valid()) {
+            return None;
+        }
+        if !preview {
+            t.preview_page = None;
+        }
         t.sanitize();
         Some(t)
     }
@@ -814,7 +913,12 @@ impl Theme {
                 color: [10, 10, 16],
             };
         }
-        for w in &mut self.widgets {
+        let additional = self
+            .smart
+            .iter_mut()
+            .flat_map(|s| &mut s.pages)
+            .flat_map(|p| &mut p.widgets);
+        for w in self.widgets.iter_mut().chain(additional) {
             w.x = w.x.clamp(-4096.0, 16384.0);
             w.y = w.y.clamp(-4096.0, 16384.0);
             w.w = w.w.clamp(0.0, 16384.0);
@@ -824,8 +928,17 @@ impl Theme {
     }
 
     pub fn alloc_id(&mut self) -> u32 {
-        let id = self.next_id;
-        self.next_id += 1;
+        let mut id = self.next_id;
+        while self.widgets.iter().any(|w| w.id == id)
+            || self
+                .smart
+                .iter()
+                .flat_map(|s| &s.pages)
+                .any(|p| p.widgets.iter().any(|w| w.id == id))
+        {
+            id = id.wrapping_add(1);
+        }
+        self.next_id = id.wrapping_add(1);
         id
     }
 
@@ -839,7 +952,21 @@ impl Theme {
     }
 }
 
-fn sanitize(name: &str) -> String {
+/// Publish complete JSON so the service cannot observe a truncated save.
+pub fn write_document(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_file_name(format!("_draft-{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let written = file.write_all(data);
+    drop(file);
+    let result = written.and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+pub fn sanitize(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
@@ -1040,8 +1167,7 @@ pub fn delete_theme_files(path: &PathBuf) -> usize {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();
             if p.is_file()
-                && p
-                    .file_stem()
+                && p.file_stem()
                     .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
                 && fs::remove_file(&p).is_ok()
             {

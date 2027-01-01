@@ -57,6 +57,8 @@ pub struct SysSample {
     pub gpu_temp: f64,
     /// GPU utilization %
     pub gpu_load: f64,
+    // A missing/invalid value must not satisfy a smart-page exit threshold.
+    pub load_valid: [bool; 2],
     /// GPU power W
     pub gpu_power: f64,
     /// Motherboard CPU-fan header RPM
@@ -125,6 +127,12 @@ pub enum SensorCat {
 }
 
 impl SysSample {
+    pub fn smart_loads(&self) -> [Option<f64>; 2] {
+        [
+            (self.alive && self.load_valid[0]).then_some(self.cpu_load),
+            (self.alive && self.load_valid[1]).then_some(self.gpu_load),
+        ]
+    }
     /// (name, value) entries available for a category.
     pub fn sensor_list(&self, cat: SensorCat) -> &[(String, f64)] {
         match cat {
@@ -210,10 +218,14 @@ struct SensorEntry {
 
 /// numeric value of an entry (handles "46.6" strings too)
 fn num(v: &serde_json::Value) -> f64 {
+    numeric(v).unwrap_or_default()
+}
+
+fn numeric(v: &serde_json::Value) -> Option<f64> {
     match v {
-        serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0),
-        serde_json::Value::String(s) => s.trim().parse().unwrap_or(0.0),
-        _ => 0.0,
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
     }
 }
 
@@ -789,17 +801,28 @@ fn read_system_time(path: &PathBuf) -> Option<String> {
 }
 
 fn pick(list: &[SensorEntry], needle: &str) -> f64 {
-    if list.is_empty() {
-        return 0.0;
-    }
-    // mimic official app: prefer `checked`, else name match, else first.
-    if let Some(e) = list.iter().find(|e| e.checked) {
-        return num(&e.value);
-    }
-    if let Some(e) = list.iter().find(|e| e.sensorname.contains(needle)) {
-        return num(&e.value);
-    }
-    num(&list[0].value)
+    preferred(list, needle)
+        .or_else(|| list.first())
+        .map_or(0., |e| num(&e.value))
+}
+
+fn preferred<'a>(list: &'a [SensorEntry], needle: &str) -> Option<&'a SensorEntry> {
+    list.iter()
+        .find(|e| e.checked)
+        .or_else(|| list.iter().find(|e| e.sensorname.contains(needle)))
+}
+
+fn load_value(list: &[SensorEntry], needle: &str) -> (f64, bool) {
+    // Preserve the original widget fallback but never trigger a page
+    // from an unrelated first entry (e.g. one thread instead of Total).
+    let selected = preferred(list, needle);
+    let value = selected
+        .or_else(|| list.first())
+        .and_then(|e| numeric(&e.value));
+    (
+        value.unwrap_or_default(),
+        selected.is_some() && value.is_some_and(|v| (0.0..=100.0).contains(&v)),
+    )
 }
 
 /// Needle-scoped pick: consider only entries containing `needle`,
@@ -876,13 +899,16 @@ fn to_pairs(list: &[SensorEntry]) -> Vec<(String, f64)> {
 fn extract(b: &BinFile) -> SysSample {
     let cpu = &b.cpu;
     let gpu = &b.gpu;
+    let (cpu_load, cpu_valid) = load_value(&cpu.utilization_list, "Total CPU Usage");
+    let (gpu_load, gpu_valid) = load_value(&gpu.utilization_list, "GPU");
     let mut s = SysSample {
         alive: true, // a fresh parse is the ONLY proof of a live feed
         cpu_tctl: pick(&cpu.temperature_list, "Tctl/Tdie"),
-        cpu_load: pick(&cpu.utilization_list, "Total CPU Usage"),
+        cpu_load,
+        load_valid: [cpu_valid, gpu_valid],
         cpu_power: pick(&cpu.power_draw_list, "Package"),
         gpu_temp: pick(&gpu.temperature_list, "GPU"),
-        gpu_load: pick(&gpu.utilization_list, "GPU"),
+        gpu_load,
         gpu_power: pick(&gpu.power_draw_list, "GPU"),
         cpu_fan: pick_fan(&cpu.fan_speed_list, ": CPU"),
         pump_fan: pick_pump(&cpu.fan_speed_list),
@@ -1361,7 +1387,16 @@ impl Drop for SensorFeed {
 
 #[cfg(test)]
 mod tests {
-    use crate::hwinfo::{Reading, LOC_CPU, LOC_GPU, TY_CLOCK, TY_USAGE};
+    #[test]
+    fn smart_inputs_distinguish_real_zero_from_missing_or_malformed_loads() {
+        let b:super::BinFile=serde_json::from_str(r#"{"cpuLayout":{"utilization_list":[{"sensorname":"Core 2","value":99}]},"graphics":{"utilization_list":[{"sensorname":"GPU Load","checked":true,"value":"0"}]}}"#).unwrap();
+        let sample = super::extract(&b);
+        assert_eq!(sample.cpu_load, 99.0);
+        assert_eq!(sample.smart_loads(), [None, Some(0.0)]);
+        let b:super::BinFile=serde_json::from_str(r#"{"cpuLayout":{"utilization_list":[{"sensorname":"Total CPU Usage","value":"n/a"}]}}"#).unwrap();
+        assert_eq!(super::extract(&b).smart_loads(), [None, None]);
+    }
+    use crate::hwinfo::{LOC_CPU, LOC_GPU, Reading, TY_CLOCK, TY_USAGE};
 
     fn clock(loc: u32, sensor: &str, name: &str, value: f64) -> Reading {
         Reading {
@@ -1385,20 +1420,48 @@ mod tests {
     #[test]
     fn clock_schema_roundtrip() {
         let rs = vec![
-            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 0 Clock (perf #4)", 4700.0),
-            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 1 Clock (perf #3)", 5215.0),
-            clock(LOC_CPU, "AMD Ryzen 7 9800X3D", "Core 0 T0 Effective Clock", 750.0),
+            clock(
+                LOC_CPU,
+                "AMD Ryzen 7 9800X3D",
+                "Core 0 Clock (perf #4)",
+                4700.0,
+            ),
+            clock(
+                LOC_CPU,
+                "AMD Ryzen 7 9800X3D",
+                "Core 1 Clock (perf #3)",
+                5215.0,
+            ),
+            clock(
+                LOC_CPU,
+                "AMD Ryzen 7 9800X3D",
+                "Core 0 T0 Effective Clock",
+                750.0,
+            ),
             clock(LOC_GPU, "AMD Radeon", "GPU Clock", 600.0),
             clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Clock", 2625.0),
-            clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Memory Clock", 1750.0),
-            clock(LOC_GPU, "NVIDIA GeForce RTX 5070 Ti", "GPU Effective Clock", 2600.0),
+            clock(
+                LOC_GPU,
+                "NVIDIA GeForce RTX 5070 Ti",
+                "GPU Memory Clock",
+                1750.0,
+            ),
+            clock(
+                LOC_GPU,
+                "NVIDIA GeForce RTX 5070 Ti",
+                "GPU Effective Clock",
+                2600.0,
+            ),
         ];
         let path = std::env::temp_dir().join("ocydash_schema_test.bin");
         let s = super::write_native_bin(&rs, &path).expect("bin write+parse");
         let _ = std::fs::remove_file(&path);
         assert_eq!(s.gpu_core_clock, 2625.0, "discrete 'GPU Clock' wins");
         assert_eq!(s.gpu_mem_clock, 1750.0, "discrete memory clock wins");
-        assert_eq!(s.cpu_clock, 5215.0, "max per-core clock, not idle thread-effective");
+        assert_eq!(
+            s.cpu_clock, 5215.0,
+            "max per-core clock, not idle thread-effective"
+        );
         assert_eq!(s.gpu_clocks.len(), 4, "all gpu clock entries kept");
         assert_eq!(s.cpu_clocks.len(), 3, "all cpu clock entries kept");
     }
