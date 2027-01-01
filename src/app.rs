@@ -11,6 +11,16 @@ use crate::theme::{
 };
 use crate::theme::{CANVAS_H, CANVAS_W, Typeface};
 use chrono::Timelike;
+
+/// What the user was trying to do when the unsaved-changes dialog
+/// interrupted them — executed on Save/Don't-save, dropped on Cancel.
+enum PendingAction {
+    Switch(PathBuf),
+    New,
+    OpenGallery,
+    GalleryPicked(Source),
+    Close,
+}
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions, Vec2};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -126,7 +136,6 @@ pub struct EditorApp {
     last_gen: u64,
     dirty_render: bool,
     dirty_save: bool,
-    last_save: Instant,
     last_frame_at: Instant,
     status: String,
     /// cached HKCU Run-key state (read once — not polled per frame)
@@ -139,6 +148,12 @@ pub struct EditorApp {
     pre_frame_json: Option<String>,
     /// last time mark_dirty ran — gaps > 700ms separate undoable bursts
     last_mutation: Instant,
+    /// interrupted action waiting on the unsaved-changes dialog
+    pending: Option<PendingAction>,
+    /// last time the live-preview channel `_editing.json` was rewritten —
+    /// the headless trusts it only while fresh, so dirty editing
+    /// heartbeats it every couple of seconds
+    last_preview: Instant,
 }
 
 impl EditorApp {
@@ -149,6 +164,9 @@ impl EditorApp {
         stop: Arc<AtomicBool>,
     ) -> Self {
         register_icon_font(&cc.egui_ctx);
+        // a preview file outliving its editor means a crash — the headless
+        // already ignores it via freshness, but don't let it linger
+        let _ = std::fs::remove_file(themes_dir().join("_editing.json"));
         // restore last-used theme if present
         let mut theme = Theme::default();
         let files = list_themes();
@@ -176,13 +194,14 @@ impl EditorApp {
             last_gen: 0,
             dirty_render: true,
             dirty_save: false,
-            last_save: Instant::now(),
             last_frame_at: Instant::now() - Duration::from_secs(10),
             status: String::new(),
             autorun: crate::startup::is_enabled(),
             undo_stack: Vec::new(),
             pre_frame_json: None,
             last_mutation: Instant::now() - Duration::from_secs(60),
+            pending: None,
+            last_preview: Instant::now() - Duration::from_secs(60),
         }
     }
 
@@ -260,15 +279,127 @@ impl EditorApp {
         }
     }
 
-    fn flush_edits(&mut self) -> bool {
-        if self.dirty_save {
-            if let Err(e) = self.theme.save() {
-                self.status = format!("Could not save current theme: {e}");
-                return false;
+    /// The ONLY path that commits the theme to disk. Explicit-save model:
+    /// editing never touches the file — the live LCD preview flows through
+    /// `_editing.json` instead — so a mistake is never permanent unless
+    /// the user deliberately saves it.
+    fn save_now(&mut self) {
+        match self.theme.save() {
+            Ok(_) => {
+                self.status = format!("saved {}", self.theme.name);
+                self.dirty_save = false;
+                self.theme_files = list_themes();
+                // saved file now matches the editor — preview redundant
+                let _ = std::fs::remove_file(themes_dir().join("_editing.json"));
             }
-            self.dirty_save = false;
+            Err(e) => {
+                self.status = format!("save failed: {e}");
+            }
         }
-        true
+    }
+
+    /// Drop the live-preview channel — used when edits are discarded or
+    /// the editor exits. The theme file itself was never touched.
+    fn discard_preview(&mut self) {
+        let _ = std::fs::remove_file(themes_dir().join("_editing.json"));
+    }
+
+    fn new_theme(&mut self) {
+        let name = format!("{} copy", self.theme.name);
+        self.theme = Theme::default();
+        self.theme.name = name;
+        self.renderer.resize(CANVAS_W, CANVAS_H);
+        self.bg = BgEngine::new(CANVAS_W, CANVAS_H);
+        self.bg.set(&self.theme.background);
+        self.selected = None;
+        self.drag_mode = None;
+        self.undo_stack.clear();
+        self.last_mutation = Instant::now() - Duration::from_secs(60);
+        // the copy exists only in memory (and the live preview) until the
+        // user explicitly saves it
+        self.mark_dirty();
+    }
+
+    fn open_gallery(&mut self) {
+        self.theme_files = list_themes();
+        self.gallery = Some(Gallery::new(
+            &self.theme_files,
+            self.feed.latest(),
+            self.now_secs(),
+        ));
+    }
+
+    fn apply_gallery(&mut self, source: Source) {
+        match source {
+            Source::Saved(path) => self.load_theme(&path),
+            Source::Original(preset) => match preset.create(&themes_dir(), self.theme.rotation) {
+                Ok(path) => {
+                    self.theme_files = list_themes();
+                    self.load_theme(&path);
+                }
+                Err(e) => self.status = format!("Could not create theme: {e}"),
+            },
+        }
+    }
+
+    /// Continue whatever action the unsaved-changes dialog interrupted.
+    fn take_pending(&mut self, ctx: &egui::Context) {
+        match self.pending.take() {
+            Some(PendingAction::Switch(p)) => self.load_theme(&p),
+            Some(PendingAction::New) => self.new_theme(),
+            Some(PendingAction::OpenGallery) => self.open_gallery(),
+            Some(PendingAction::GalleryPicked(src)) => self.apply_gallery(src),
+            Some(PendingAction::Close) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            None => {}
+        }
+    }
+
+    /// Modal "unsaved changes" prompt — Save / Don't save / Cancel.
+    fn unsaved_dialog(&mut self, ctx: &egui::Context) {
+        if self.pending.is_none() {
+            return;
+        }
+        let mut choice = None;
+        egui::Window::new("Unsaved changes")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Theme \"{}\" has unsaved changes.",
+                    self.theme.name
+                ));
+                ui.small("Save to keep them, or they will be lost.");
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("Save").strong()).clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("Don't save").clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(2);
+                    }
+                });
+            });
+        match choice {
+            Some(0) => {
+                self.save_now();
+                self.take_pending(ctx);
+            }
+            Some(1) => {
+                self.discard_preview();
+                self.dirty_save = false;
+                self.take_pending(ctx);
+            }
+            Some(2) => {
+                self.pending = None;
+            }
+            _ => {}
+        }
     }
 
     fn load_theme(&mut self, path: &PathBuf) {
@@ -377,10 +508,12 @@ impl EditorApp {
                                     picked = Some(p.clone());
                                 }
                             }
-                            if let Some(pp) = picked
-                                && self.flush_edits()
-                            {
-                                self.load_theme(&pp);
+                            if let Some(pp) = picked {
+                                if self.dirty_save {
+                                    self.pending = Some(PendingAction::Switch(pp));
+                                } else {
+                                    self.load_theme(&pp);
+                                }
                             }
                         });
                     if ui
@@ -390,27 +523,35 @@ impl EditorApp {
                     {
                         self.theme_files = list_themes();
                     }
-                    if ui.button("Save").clicked() {
-                        if let Err(e) = self.theme.save() {
-                            self.status = format!("save failed: {e}");
-                        } else {
-                            self.status = format!("saved {}", self.theme.name);
-                            self.theme_files = list_themes();
-                        }
+                    // dirty marker — the asterisk beside the name is the
+                    // universal "modified, not yet committed" sign
+                    if self.dirty_save {
+                        ui.label(
+                            RichText::new("*")
+                                .strong()
+                                .size(22.0)
+                                .color(Color32::from_rgb(240, 180, 60)),
+                        )
+                        .on_hover_text("Unsaved changes — nothing is written to the theme file until you Save (Ctrl+S)");
+                    }
+                    let save_txt = if self.dirty_save {
+                        RichText::new("Save").strong()
+                    } else {
+                        RichText::new("Save")
+                    };
+                    if ui
+                        .button(save_txt)
+                        .on_hover_text("Write the theme file (Ctrl+S)")
+                        .clicked()
+                    {
+                        self.save_now();
                     }
                     if ui.button("New").clicked() {
-                        let _ = self.theme.save();
-                        let name = format!("{} copy", self.theme.name);
-                        self.theme = Theme::default();
-                        self.theme.name = name;
-                        self.renderer.resize(CANVAS_W, CANVAS_H);
-                        self.bg = BgEngine::new(CANVAS_W, CANVAS_H);
-                        self.bg.set(&self.theme.background);
-                        self.selected = None;
-                        self.drag_mode = None;
-                        self.undo_stack.clear();
-                        self.last_mutation = Instant::now() - Duration::from_secs(60);
-                        self.mark_dirty();
+                        if self.dirty_save {
+                            self.pending = Some(PendingAction::New);
+                        } else {
+                            self.new_theme();
+                        }
                     }
                     if ui
                         .add_enabled(!self.undo_stack.is_empty(), egui::Button::new(ICON_UNDO))
@@ -475,18 +616,10 @@ impl EditorApp {
             self.gallery = None;
         }
         let Some(source) = picked else { return };
-        if !self.flush_edits() {
-            return;
-        }
-        match source {
-            Source::Saved(path) => self.load_theme(&path),
-            Source::Original(preset) => match preset.create(&themes_dir(), self.theme.rotation) {
-                Ok(path) => {
-                    self.theme_files = list_themes();
-                    self.load_theme(&path);
-                }
-                Err(e) => self.status = format!("Could not create theme: {e}"),
-            },
+        if self.dirty_save {
+            self.pending = Some(PendingAction::GalleryPicked(source));
+        } else {
+            self.apply_gallery(source);
         }
     }
 
@@ -504,13 +637,10 @@ impl EditorApp {
                         )
                         .clicked()
                     {
-                        if self.flush_edits() {
-                            self.theme_files = list_themes();
-                            self.gallery = Some(Gallery::new(
-                                &self.theme_files,
-                                self.feed.latest(),
-                                self.now_secs(),
-                            ));
+                        if self.dirty_save {
+                            self.pending = Some(PendingAction::OpenGallery);
+                        } else {
+                            self.open_gallery();
                         }
                     }
                     ui.add_space(8.0);
@@ -1274,10 +1404,30 @@ impl eframe::App for EditorApp {
             self.render_tick(ctx);
         }
 
-        // debounced autosave
-        if self.dirty_save && self.last_save.elapsed() > Duration::from_millis(1200) {
-            self.flush_edits();
-            self.last_save = Instant::now();
+        // live-preview channel — NOT autosave. While edits are uncommitted,
+        // the dirty theme streams to `_editing.json` (heartbeat-refreshed so
+        // the headless can trust its freshness); the real theme file is
+        // written only by an explicit Save. Crash → file goes stale in
+        // seconds → the LCD reverts to the last saved state.
+        if self.dirty_save && self.last_preview.elapsed() > Duration::from_millis(1500) {
+            if let Ok(j) = serde_json::to_string(&self.theme) {
+                let _ = std::fs::write(themes_dir().join("_editing.json"), j);
+            }
+            self.last_preview = Instant::now();
+        }
+
+        // closing with unsaved changes → confirm instead of losing work.
+        // Re-cancels on EVERY close request while dirty — otherwise a
+        // second X click with the dialog open would slip past it.
+        if self.dirty_save && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.pending.is_none() {
+                self.pending = Some(PendingAction::Close);
+            }
+        }
+
+        if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) {
+            self.save_now();
         }
 
         ctx.request_repaint_after(if animated {
@@ -1294,6 +1444,8 @@ impl eframe::App for EditorApp {
         self.right_panel(ui);
         self.canvas(ui);
         self.gallery(ui.ctx());
+        // modal last — it must paint above everything else
+        self.unsaved_dialog(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1320,5 +1472,8 @@ fn last_theme_file() -> Option<PathBuf> {
 impl Drop for EditorApp {
     fn drop(&mut self) {
         crate::theme::write_last_theme(&self.theme.name);
+        // never leave a stale live-preview behind — a crash would make it
+        // look like discarded edits resurrected
+        let _ = std::fs::remove_file(themes_dir().join("_editing.json"));
     }
 }

@@ -219,6 +219,23 @@ ship binary+themes together.
   non-bar widgets — no schema cost). The inspector surfaces it in the
   per-kind options block next to the clock-seconds checkbox.
 
+**Explicit-save model + live-preview channel (since 1.8.0):** editing
+NEVER writes the theme file — only the Save button / Ctrl+S does
+(`save_now` is the single commit path). The old debounced autosave was
+removed because any accidental drag became permanent within seconds.
+Instead, uncommitted edits stream to `%APPDATA%\ocydash	hemes_editing.json` (heartbeat-rewritten every 1.5s while dirty) — the
+headless ThemeWatch prefers it over the committed theme file but only
+while its mtime is <6s fresh, so a crashed editor's discarded edits can
+never resurrect on the panel. Save/discard/Drop/startup all delete the
+file. `list_themes` filters any underscore-prefixed stem (system
+channels, not themes). Unsaved state is visible as an amber `*` beside
+the theme name; closing the window, switching themes, New or a gallery
+pick while dirty pops the Save/Don't-save/Cancel dialog (PendingAction)
+— close interception re-cancels on EVERY close request while dirty or
+a second X click would slip past the dialog. Invariant: dirty_save can
+never survive a theme switch, so the fresh `_editing.json` always
+belongs to the active theme — no name-matching needed headless-side.
+
 Verified live naming (9800X3D + RTX 5070 Ti, fw-bundled HWiNFO):
 - NVIDIA core clock reading is exactly **"GPU Clock"** — "GPU Core
   Clock" does NOT exist (it's an Intel-ism); siblings are GPU Memory /

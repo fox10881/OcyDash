@@ -16,11 +16,11 @@ FILETYPE 0x1
         {
             VALUE "CompanyName", "OcyDash"
             VALUE "FileDescription", "OcyDash - LCD tray driver & layout editor"
-            VALUE "FileVersion", "1.7.0.0"
+            VALUE "FileVersion", "1.8.0.0"
             VALUE "InternalName", "ocydash.exe"
             VALUE "OriginalFilename", "ocydash.exe"
             VALUE "ProductName", "OcyDash"
-            VALUE "ProductVersion", "1.7.0.0"
+            VALUE "ProductVersion", "1.8.0.0"
         }
     }
     BLOCK "VarFileInfo"

@@ -326,10 +326,22 @@ impl ThemeWatch {
             return None;
         }
         self.next_check = Instant::now() + Duration::from_millis(700);
-        let p = last_theme_path().or_else(|| {
+        let mut p = last_theme_path().or_else(|| {
             let d = themes_dir().join("Default.json");
             d.exists().then_some(d)
         });
+        // live-edit preview channel: an editor with uncommitted changes
+        // heartbeats `_editing.json` — trust it only while fresh (a crashed
+        // editor stops heartbeating, and its discarded edits must NOT
+        // resurrect on the panel). Fresh preview always wins over the
+        // committed theme file.
+        let editing = themes_dir().join("_editing.json");
+        if let Ok(meta) = std::fs::metadata(&editing)
+            && let Ok(m) = meta.modified()
+            && m.elapsed().map(|e| e < Duration::from_secs(6)).unwrap_or(false)
+        {
+            p = Some(editing);
+        }
         if p != self.path {
             self.path = p;
             self.mtime = None;

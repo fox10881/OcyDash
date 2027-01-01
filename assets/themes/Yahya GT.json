@@ -1,0 +1,401 @@
+{
+  "name": "Yahya GT",
+  "rotation": 180,
+  "jpeg_quality": 85,
+  "background": {
+    "type": "image",
+    "path": "Yahya GT.png"
+  },
+  "widgets": [
+    {
+      "id": 26,
+      "kind": {
+        "type": "CpuName"
+      },
+      "x": 76,
+      "y": 2,
+      "w": 488,
+      "h": 55,
+      "font_size": 51,
+      "typeface": "Bold",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1
+    },
+    {
+      "id": 45,
+      "kind": {
+        "type": "CustomText",
+        "text": "CPU"
+      },
+      "x": 14,
+      "y": 89,
+      "w": 68,
+      "h": 43,
+      "font_size": 36,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [7, 12, 21],
+      "decimals": 1
+    },
+    {
+      "id": 37,
+      "kind": {
+        "type": "CpuTemp"
+      },
+      "x": 97,
+      "y": 68,
+      "w": 210,
+      "h": 86,
+      "font_size": 82,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1,
+      "sensor_idx": 0
+    },
+    {
+      "id": 28,
+      "kind": {
+        "type": "CpuFan"
+      },
+      "x": 79,
+      "y": 161,
+      "w": 131,
+      "h": 55,
+      "font_size": 60,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Right",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1,
+      "show_unit": false
+    },
+    {
+      "id": 53,
+      "kind": {
+        "type": "CustomText",
+        "text": "RPM"
+      },
+      "x": 218,
+      "y": 162,
+      "w": 86,
+      "h": 54,
+      "font_size": 44,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Left",
+      "shadow": false,
+      "color": [86, 228, 255],
+      "decimals": 1
+    },
+    {
+      "id": 43,
+      "kind": {
+        "type": "CpuPower"
+      },
+      "x": 79,
+      "y": 220,
+      "w": 225,
+      "h": 56,
+      "font_size": 57,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1
+    },
+    {
+      "id": 22,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 17,
+      "y": 294,
+      "w": 134,
+      "h": 26,
+      "bar": true,
+      "bar_label": false,
+      "bar_shape": "linear",
+      "bar_rounded": false,
+      "bar_border": [39, 50, 70],
+      "bar_bg": [39, 50, 70],
+      "bar_fill": [
+        [70, 245, 153],
+        [255, 221, 72],
+        [251, 82, 238],
+        [255, 57, 70]
+      ]
+    },
+    {
+      "id": 47,
+      "kind": {
+        "type": "CpuLoad"
+      },
+      "x": 163,
+      "y": 286,
+      "w": 140,
+      "h": 55,
+      "font_size": 53,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Right",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1
+    },
+    {
+      "id": 49,
+      "kind": {
+        "type": "CustomText",
+        "text": "RAM"
+      },
+      "x": 17,
+      "y": 359,
+      "w": 88,
+      "h": 41,
+      "font_size": 36,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Left",
+      "shadow": false,
+      "color": [86, 228, 255],
+      "decimals": 1
+    },
+    {
+      "id": 25,
+      "kind": {
+        "type": "RamLoad"
+      },
+      "x": 111,
+      "y": 368,
+      "w": 192,
+      "h": 23,
+      "bar": true,
+      "bar_label": false,
+      "bar_shape": "segments",
+      "bar_rounded": false,
+      "bar_border": [39, 50, 70],
+      "bar_bg": [39, 50, 70],
+      "bar_fill": [
+        [70, 245, 153],
+        [255, 221, 72],
+        [251, 82, 238],
+        [255, 57, 70]
+      ]
+    },
+    {
+      "id": 51,
+      "kind": {
+        "type": "RamUsed"
+      },
+      "x": 13,
+      "y": 403,
+      "w": 294,
+      "h": 65,
+      "font_size": 52,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1,
+      "bar_show_total": true
+    },
+    {
+      "id": 46,
+      "kind": {
+        "type": "CustomText",
+        "text": "GPU"
+      },
+      "x": 334,
+      "y": 89,
+      "w": 68,
+      "h": 43,
+      "font_size": 36,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [7, 12, 21],
+      "decimals": 1
+    },
+    {
+      "id": 39,
+      "kind": {
+        "type": "GpuTemp"
+      },
+      "x": 417,
+      "y": 68,
+      "w": 210,
+      "h": 86,
+      "font_size": 82,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1,
+      "sensor_idx": 2
+    },
+    {
+      "id": 31,
+      "kind": {
+        "type": "GpuFan"
+      },
+      "x": 399,
+      "y": 161,
+      "w": 131,
+      "h": 55,
+      "font_size": 60,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Right",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1,
+      "show_unit": false
+    },
+    {
+      "id": 54,
+      "kind": {
+        "type": "CustomText",
+        "text": "RPM"
+      },
+      "x": 538,
+      "y": 162,
+      "w": 86,
+      "h": 54,
+      "font_size": 44,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Left",
+      "shadow": false,
+      "color": [251, 146, 222],
+      "decimals": 1
+    },
+    {
+      "id": 44,
+      "kind": {
+        "type": "GpuPower"
+      },
+      "x": 399,
+      "y": 220,
+      "w": 225,
+      "h": 56,
+      "font_size": 57,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1
+    },
+    {
+      "id": 18,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 337,
+      "y": 294,
+      "w": 134,
+      "h": 26,
+      "bar": true,
+      "bar_label": false,
+      "bar_shape": "linear",
+      "bar_rounded": false,
+      "bar_border": [39, 50, 70],
+      "bar_bg": [39, 50, 70],
+      "bar_fill": [
+        [70, 245, 153],
+        [255, 221, 72],
+        [251, 82, 238],
+        [255, 57, 70]
+      ]
+    },
+    {
+      "id": 48,
+      "kind": {
+        "type": "GpuLoad"
+      },
+      "x": 483,
+      "y": 286,
+      "w": 140,
+      "h": 55,
+      "font_size": 53,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Right",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1
+    },
+    {
+      "id": 50,
+      "kind": {
+        "type": "CustomText",
+        "text": "VRAM"
+      },
+      "x": 337,
+      "y": 359,
+      "w": 88,
+      "h": 41,
+      "font_size": 36,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Left",
+      "shadow": false,
+      "color": [251, 146, 222],
+      "decimals": 1
+    },
+    {
+      "id": 42,
+      "kind": {
+        "type": "GpuVramLoad"
+      },
+      "x": 431,
+      "y": 368,
+      "w": 192,
+      "h": 23,
+      "bar": true,
+      "bar_label": false,
+      "bar_shape": "segments",
+      "bar_rounded": false,
+      "bar_border": [39, 50, 70],
+      "bar_bg": [39, 50, 70],
+      "bar_fill": [
+        [70, 245, 153],
+        [255, 221, 72],
+        [251, 82, 238],
+        [255, 57, 70]
+      ]
+    },
+    {
+      "id": 52,
+      "kind": {
+        "type": "GpuVramUsed"
+      },
+      "x": 333,
+      "y": 403,
+      "w": 294,
+      "h": 65,
+      "font_size": 52,
+      "typeface": "Condensed",
+      "fit_text": true,
+      "align": "Center",
+      "shadow": false,
+      "color": [245, 248, 255],
+      "decimals": 1,
+      "bar_show_total": true
+    }
+  ],
+  "next_id": 55
+}

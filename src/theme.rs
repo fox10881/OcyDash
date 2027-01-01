@@ -706,7 +706,9 @@ pub fn list_themes() -> Vec<PathBuf> {
                         && p.extension()
                             .is_some_and(|x| x.eq_ignore_ascii_case("json"))
                         && p.file_stem()
-                            .is_some_and(|n| !n.eq_ignore_ascii_case("_last"))
+                            // underscore-prefixed = system channels
+                            // (_last.json, _editing.json) — not themes
+                            .is_some_and(|n| !n.to_string_lossy().starts_with('_'))
                 })
                 .collect()
         })
