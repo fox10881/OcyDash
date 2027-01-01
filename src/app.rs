@@ -3,7 +3,7 @@
 
 use crate::background::BgEngine;
 use crate::display::{EngineHandle, EngineStats};
-use crate::gallery::{Gallery, Source};
+use crate::gallery::{Gallery, GalleryAction, Source};
 use crate::render::{Renderer, rotate_rgba};
 use crate::sensors::{SensorHandle, SysSample};
 use crate::theme::{
@@ -154,6 +154,8 @@ pub struct EditorApp {
     /// the headless trusts it only while fresh, so dirty editing
     /// heartbeats it every couple of seconds
     last_preview: Instant,
+    /// theme file waiting on the delete confirmation dialog
+    confirm_delete: Option<PathBuf>,
 }
 
 impl EditorApp {
@@ -202,6 +204,7 @@ impl EditorApp {
             last_mutation: Instant::now() - Duration::from_secs(60),
             pending: None,
             last_preview: Instant::now() - Duration::from_secs(60),
+            confirm_delete: None,
         }
     }
 
@@ -353,6 +356,54 @@ impl EditorApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             None => {}
+        }
+    }
+
+    /// Modal delete confirmation — permanent, removes the theme JSON and
+    /// its localized media. Never offered for the open theme or originals.
+    fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.confirm_delete.clone() else {
+            return;
+        };
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut choice = None;
+        egui::Window::new("Delete theme")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("Delete \"{name}\" permanently?"));
+                ui.small("The theme file and its background media will be removed.");
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let del = egui::Button::new(RichText::new("Delete").strong())
+                        .fill(Color32::from_rgb(120, 40, 40));
+                    if ui.add(del).clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(1);
+                    }
+                });
+            });
+        match choice {
+            Some(0) => {
+                let n = crate::theme::delete_theme_files(&path);
+                self.status = format!("Deleted {name} ({n} file{})", if n == 1 { "" } else { "s" });
+                self.confirm_delete = None;
+                self.theme_files = list_themes();
+                // tiles are an open-time snapshot — the dead tile must go
+                if self.gallery.is_some() {
+                    self.open_gallery();
+                }
+            }
+            Some(1) => {
+                self.confirm_delete = None;
+            }
+            _ => {}
         }
     }
 
@@ -612,14 +663,23 @@ impl EditorApp {
             return;
         };
         let picked = gallery.show(ctx, &self.theme.name);
-        if !gallery.open || picked.is_some() {
+        // picking a theme closes the gallery; deleting tiles keeps it
+        // open — the user is usually cleaning up several at once
+        if !gallery.open || matches!(picked, Some(GalleryAction::Open(_))) {
             self.gallery = None;
         }
-        let Some(source) = picked else { return };
-        if self.dirty_save {
-            self.pending = Some(PendingAction::GalleryPicked(source));
-        } else {
-            self.apply_gallery(source);
+        match picked {
+            Some(GalleryAction::Open(source)) => {
+                if self.dirty_save {
+                    self.pending = Some(PendingAction::GalleryPicked(source));
+                } else {
+                    self.apply_gallery(source);
+                }
+            }
+            Some(GalleryAction::Delete(path)) => {
+                self.confirm_delete = Some(path);
+            }
+            None => {}
         }
     }
 
@@ -1444,8 +1504,9 @@ impl eframe::App for EditorApp {
         self.right_panel(ui);
         self.canvas(ui);
         self.gallery(ui.ctx());
-        // modal last — it must paint above everything else
+        // modals last — they must paint above everything else
         self.unsaved_dialog(ui.ctx());
+        self.delete_dialog(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

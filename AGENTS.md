@@ -236,6 +236,20 @@ a second X click would slip past the dialog. Invariant: dirty_save can
 never survive a theme switch, so the fresh `_editing.json` always
 belongs to the active theme — no name-matching needed headless-side.
 
+**Gallery theme deletion (since 1.9.0):** saved-theme tiles carry a
+trash affordance at the bottom-right of the caption row (factory
+Originals don't — they are embedded, not files). The currently-open
+theme's icon is greyed out — deleting it would leave the editor editing
+a ghost that Saving would silently resurrect. Confirmation is modal;
+`theme::delete_theme_files` removes every file sharing the theme stem
+(the JSON plus whatever localized media Theme::save copied in), never
+underscore-prefixed system channels. The gallery stays open across
+deletions (cleanup is usually a batch job) but closes on theme open;
+tiles are an open-time snapshot so the gallery is rebuilt after each
+delete. Tile hit-testing: the delete corner is subtracted from the
+tile-wide open click — never rely on egui's hit ordering for
+overlapping manual interactions.
+
 Verified live naming (9800X3D + RTX 5070 Ti, fw-bundled HWiNFO):
 - NVIDIA core clock reading is exactly **"GPU Clock"** — "GPU Core
   Clock" does NOT exist (it's an Intel-ism); siblings are GPU Memory /

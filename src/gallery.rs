@@ -26,6 +26,12 @@ impl Source {
     }
 }
 
+/// What a tile click wants — opening a theme, or deleting a saved one.
+pub enum GalleryAction {
+    Open(Source),
+    Delete(PathBuf),
+}
+
 struct Tile {
     source: Source,
     in_library: bool,
@@ -123,7 +129,7 @@ impl Gallery {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, current: &str) -> Option<Source> {
+    pub fn show(&mut self, ctx: &egui::Context, current: &str) -> Option<GalleryAction> {
         loop {
             let (idx, result) = match self.pending.try_recv() {
                 Ok(tile) => tile,
@@ -197,8 +203,8 @@ impl Gallery {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 for tile in row {
-                                    if tile.button(ui, current, Vec2::new(width, height)) {
-                                        picked = Some(tile.source.clone());
+                                    if let Some(action) = tile.button(ui, current, Vec2::new(width, height)) {
+                                        picked = Some(action);
                                     }
                                 }
                             });
@@ -232,7 +238,7 @@ mod tests {
 }
 
 impl Tile {
-    fn button(&self, ui: &mut egui::Ui, current: &str, size: Vec2) -> bool {
+    fn button(&self, ui: &mut egui::Ui, current: &str, size: Vec2) -> Option<GalleryAction> {
         let name = self.source.name();
         let active = matches!(self.source, Source::Saved(_)) && name.eq_ignore_ascii_case(current);
         let (rect, response) =
@@ -265,8 +271,55 @@ impl Tile {
         };
         let caption = if active { "Active" } else { label };
         let y = rect.bottom() - 14.0;
+
+        // delete affordance — bottom-right corner of the caption row, saved
+        // themes only (factory originals are embedded, not files). The
+        // currently-open theme is protected: deleting it would leave the
+        // editor editing a ghost that Saving would resurrect.
+        let saved_path = match &self.source {
+            Source::Saved(p) => Some(p.clone()),
+            Source::Original(_) => None,
+        };
+        let mut delete_clicked = false;
+        let mut del_rect = egui::Rect::NOTHING;
+        if saved_path.is_some() {
+            del_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - 20.0, y - 9.0),
+                egui::vec2(20.0, 18.0),
+            );
+            let resp = ui.interact(del_rect, ui.scope_id().with(("del", name)), egui::Sense::click());
+            let col = if active {
+                ui.visuals().weak_text_color().gamma_multiply(0.35)
+            } else if resp.hovered() {
+                Color32::from_rgb(240, 90, 90)
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            painter.text(
+                del_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "\u{E74D}",
+                egui::FontId::proportional(13.0),
+                col,
+            );
+            if active {
+                resp.on_hover_text("The open theme can't be deleted — switch to another first");
+            } else {
+                let resp = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Delete {name}"));
+                delete_clicked = resp.clicked();
+            }
+        }
+
+        // caption sits left of the trash icon when there is one
+        let caption_right = if saved_path.is_some() {
+            rect.right() - 25.0
+        } else {
+            rect.right()
+        };
         let note = painter.text(
-            egui::pos2(rect.right(), y),
+            egui::pos2(caption_right, y),
             egui::Align2::RIGHT_CENTER,
             caption,
             egui::FontId::proportional(12.0),
@@ -284,9 +337,21 @@ impl Tile {
             egui::FontId::proportional(15.0),
             ui.visuals().strong_text_color(),
         );
-        response
+
+        if delete_clicked {
+            return Some(GalleryAction::Delete(saved_path.unwrap()));
+        }
+        // the tile-wide click must not fire when the press actually landed
+        // on the delete corner — hit ordering of overlapping manual
+        // interactions is not something to rely on
+        let ptr_in_del = response
+            .interact_pointer_pos()
+            .is_some_and(|p| del_rect.contains(p));
+        let open_clicked = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(name)
             .clicked()
+            && !ptr_in_del;
+        open_clicked.then(|| GalleryAction::Open(self.source.clone()))
     }
 }

@@ -1028,6 +1028,30 @@ pub fn last_theme_path() -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
+/// Remove a saved theme and every file sharing its stem — the JSON plus
+/// whatever localized media Theme::save copied in as <theme>.<ext>.
+/// Returns how many files were removed.
+pub fn delete_theme_files(path: &PathBuf) -> usize {
+    let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()) else {
+        return 0;
+    };
+    let mut removed = 0;
+    if let Ok(rd) = fs::read_dir(themes_dir()) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.is_file()
+                && p
+                    .file_stem()
+                    .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
+                && fs::remove_file(&p).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 /// Persist the last-active theme name for the next launch.
 pub fn write_last_theme(name: &str) {
     let f = themes_dir().join("_last.json");
