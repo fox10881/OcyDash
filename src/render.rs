@@ -21,6 +21,9 @@ use crate::theme::{Align, BarShape, Typeface, Widget};
 #[derive(Clone, Copy)]
 pub struct Rgba(pub u8, pub u8, pub u8);
 
+#[path = "sensor_theme.rs"]
+pub mod skins;
+
 /// A shaped string: per-glyph image positions + the union ink bounds.
 struct TextLayout {
     /// (image_x, image_y, cache_key) in layout space
@@ -41,6 +44,7 @@ pub struct Renderer {
     /// cached base composite — bg + static widgets — so steady-state
     /// frames memcpy this instead of re-shaping every label (~RAM for CPU)
     base_px: Vec<u8>,
+    pub skins: skins::Cache,
 }
 
 /// Build the font system from a CURATED font list instead of the whole
@@ -93,6 +97,7 @@ impl Renderer {
             swash: SwashCache::new(),
             px: vec![0; w * h * 4],
             base_px: vec![0; w * h * 4],
+            skins: Default::default(),
         }
     }
 
@@ -566,6 +571,111 @@ impl Renderer {
         }
     }
 
+    /// Usage-history sparkline: rounded panel + a line plotted over the
+    /// widget's remember window (background comes from bar_bg/bar_border).
+    fn draw_history_sparkline(&mut self, w: &Widget) {
+        let x = w.x.round() as i32;
+        let y = w.y.round() as i32;
+        let bw = w.w.round() as i32;
+        let bh = w.h.round() as i32;
+        if bw < 12 || bh < 12 {
+            return;
+        }
+        let r = if w.bar_rounded { (bh / 10).clamp(2, 8) } else { 0 };
+        self.fill_rounded(
+            x,
+            y,
+            bw,
+            bh,
+            r,
+            Rgba(w.bar_border[0], w.bar_border[1], w.bar_border[2]),
+        );
+        self.fill_rounded(
+            x + 1,
+            y + 1,
+            bw - 2,
+            bh - 2,
+            (r - 1).max(0),
+            Rgba(w.bar_bg[0], w.bar_bg[1], w.bar_bg[2]),
+        );
+        let (ix, iy, iw, ih) = (x + 3, y + 3, bw - 6, bh - 6);
+        if iw < 4 || ih < 4 {
+            return;
+        }
+        let pts = crate::usagelog::history_series(w.history_metric, w.history_minutes);
+        if pts.len() < 2 {
+            let lay = self.layout("No data yet", (ih as f32 * 0.35).clamp(10.0, 28.0), w.typeface);
+            if !lay.glyphs.is_empty() {
+                let ox = x as f32 + (bw as f32 - lay.tw) / 2.0 - lay.min_x;
+                let oy = y as f32 + (bh as f32 - lay.th) / 2.0 - lay.min_y;
+                self.draw_layout(&lay, ox, oy, Rgba(w.color[0], w.color[1], w.color[2]));
+            }
+            return;
+        }
+        let now = chrono::Local::now().timestamp_millis() as f64 / 1000.0;
+        let span = f64::from(w.history_minutes.max(1)) * 60.0;
+        let t0 = now - span;
+        let percent = matches!(
+            w.history_metric,
+            crate::usagelog::HistoryMetric::CpuLoad
+                | crate::usagelog::HistoryMetric::GpuLoad
+                | crate::usagelog::HistoryMetric::RamLoad
+                | crate::usagelog::HistoryMetric::VramLoad
+        );
+        let (lo, hi) = if percent {
+            (0.0, 100.0)
+        } else {
+            let (mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY);
+            for (_, v) in &pts {
+                vmin = vmin.min(*v);
+                vmax = vmax.max(*v);
+            }
+            let pad = (vmax - vmin).max(1.0) * 0.08;
+            (vmin - pad, vmax + pad)
+        };
+        let col = Rgba(w.color[0], w.color[1], w.color[2]);
+        let mut prev: Option<i32> = None;
+        let x0 = ix;
+        let x1 = ix + iw;
+        for px in x0..x1 {
+            let frac = if iw > 1 {
+                f64::from(px - x0) / f64::from(iw - 1)
+            } else {
+                1.0
+            };
+            let t = t0 + frac * span;
+            let idx = pts.partition_point(|(ts, _)| *ts <= t);
+            let val = if idx == 0 {
+                None
+            } else if idx >= pts.len() {
+                Some(pts[pts.len() - 1].1)
+            } else {
+                let (t1, v1) = pts[idx];
+                let (t0, v0) = pts[idx - 1];
+                if t1 <= t0 {
+                    Some(v1)
+                } else {
+                    let a = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                    Some(v0 + (v1 - v0) * a)
+                }
+            };
+            if let Some(v) = val {
+                let fy = (v - lo) / (hi - lo);
+                let yy = iy + ih - 1 - (fy.clamp(0.0, 1.0) * f64::from(ih - 1)).round() as i32;
+                let (ya, yb) = match prev {
+                    Some(py) => (py.min(yy), py.max(yy)),
+                    None => (yy, yy),
+                };
+                for ly in ya..=yb {
+                    self.fill_row(ly, px, px + 2, col);
+                }
+                prev = Some(yy);
+            } else {
+                prev = None;
+            }
+        }
+    }
+
     /// Compose the full scene: background + every visible widget.
     /// Font size is always honored — the box auto-grows instead.
     /// Returns (id, needed_w, needed_h) for widgets whose box must grow.
@@ -655,11 +765,18 @@ impl Renderer {
             {
                 continue;
             }
+            if !w.sensor_theme.is_empty() && self.draw_skin(w, s, now_secs) {
+                continue;
+            }
             // progress-bar mode: box strictly defines bar dimensions
             if w.bar {
                 if let Some(frac) = w.bar_percent(s) {
                     self.draw_bar(w, frac, s, now_secs);
                 }
+                continue;
+            }
+            if matches!(w.kind, crate::theme::WidgetKind::HistorySparkline) {
+                self.draw_history_sparkline(w);
                 continue;
             }
             let txt = w.text(s, now_secs);
@@ -672,7 +789,9 @@ impl Renderer {
                 self.draw_calendar_panel(w, time, date);
                 continue;
             }
-            let lay = if w.fit_text {
+            // A transient missing/invalid file must not resize the saved box.
+            let fit = w.fit_text || !w.sensor_theme.is_empty();
+            let lay = if fit {
                 self.fitted(&txt, w, w.w, w.h)
             } else {
                 self.layout(&txt, w.font_size.max(6.0), w.typeface)
@@ -681,7 +800,7 @@ impl Renderer {
                 continue;
             }
             // effective box = stored box grown to fit the text ink (never shrink)
-            let (bw, bh) = if w.fit_text {
+            let (bw, bh) = if fit {
                 (w.w, w.h)
             } else {
                 (w.w.max(lay.tw + PAD_X), w.h.max(lay.th + PAD_Y))

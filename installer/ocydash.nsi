@@ -1,11 +1,13 @@
 ; OcyDash — NSIS installer script
-; Build: makensis /V4 installer\ocydash.nsi
+; Build: makensis /V4 /DAPP_VER=<cargo-version> installer\ocydash.nsi
 ; Produces dist\OcyDash-Setup-<ver>.exe
 
 Unicode true
 !define APP_NAME   "OcyDash"
 !define APP_EXE    "ocydash.exe"
-!define APP_VER    "1.11.0"
+!ifndef APP_VER
+!define APP_VER    "1.12.0"
+!endif
 !define APP_DIR    "$PROGRAMFILES64\OcyDash"
 !define APP_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\OcyDash"
 !define APP_RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"

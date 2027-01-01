@@ -20,19 +20,23 @@
 mod app;
 mod background;
 mod deps;
+mod device_cmd;
 mod display;
 mod editor_style;
 mod gallery;
 mod headless;
 mod hwinfo;
+mod i18n;
 mod icon;
 mod job;
+mod pack;
 mod presets;
 mod protocol;
 mod pulse;
 mod render;
 mod sensors;
 mod startup;
+mod sysctx;
 mod theme;
 mod usagelog;
 mod vram;
@@ -41,6 +45,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 fn main() -> eframe::Result<()> {
+    if let Err(e) = render::skins::install() {
+        eprintln!("Sensor themes: {e}");
+    }
+    if std::env::args().any(|a| a == "--init-sensor-themes") {
+        return Ok(());
+    }
     if std::env::args().any(|a| a == "--editor" || a == "--edit") {
         return run_editor();
     }
@@ -63,6 +73,8 @@ fn run_editor() -> eframe::Result<()> {
     }
     let stop = Arc::new(AtomicBool::new(false));
     let feed = sensors::start_feed(stop.clone());
+    let prefs = device_cmd::load_prefs();
+    i18n::set_lang(i18n::Lang::from_code(&prefs.lang));
 
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

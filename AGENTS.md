@@ -151,10 +151,13 @@ and the numbers are bit-exact Task Manager's. Lessons burned in:
   10.0.26100: EnumAdapters1=factory slot 12, GetDesc1=adapter slot 10.
   IID_IDXGIAdapter3 is `645967a4-1392-4310-a798-8053ce3e93fd` — the
   `1392-4310` middle is unusual and the internet is full of wrong copies.
-- `cargo test` cannot run un-elevated: build.rs embeds the
-  requireAdministrator manifest into the test harness binary too, so
-  the harness exe itself fails with error 740 (pre-existing — affects
-  the theme.rs tests as well).
+- Manifest embedding is gated: build.rs embeds requireAdministrator only
+  in release builds (or with `OCYDASH_EMBED_MANIFEST=1`), so `cargo test`
+  runs un-elevated (debug test harness has no manifest). Debug binaries
+  also skip the manifest — run them from an elevated shell when touching
+  sensors/display. `cargo test --release` still hits error 740.
+- The .rc version fields are generated from `CARGO_PKG_VERSION` via
+  `/D` macros; don't hand-edit numbers into `assets/ocydash.rc`.
 
 **Clock readings (since 1.2.0):** the discovery sweep now includes
 TY_CLOCK (6) for CPU/GPU — GPU Core/Memory Clock + CPU core/effective
@@ -305,6 +308,46 @@ one 9800X3D+5070Ti machine (pid instances report more than the
 adapter total — WDDM shared-surface double-counting), which is why
 no per-process feature was built on them; GPU-engine-utilization
 per-process counters looked sane in the same probe.
+
+**Editor/product features (since 1.12.0):**
+- **Usage widgets + page:** `HistorySparkline` / `HistoryMinMax` widget
+  kinds render the CSV log (`history_stats` / `history_series`), with a
+  Usage dialog (15m/1h/6h/24h stats + previews) and CSV export. The
+  headless dynamic signature also hashes `usagelog::revision()` so new log
+  rows trigger a redraw even when sensor text is unchanged.
+- **Richer smart conditions:** `Metric` adds `CpuAvg60` (1-min CPU average
+  from the usage log), `TimeWindow { from, to }` (wraps midnight),
+  `ForegroundApp { process }` (case-insensitive exe substring),
+  `AcPower` and `Battery`. Boolean-style metrics evaluate to 100/0;
+  numeric metrics keep enter/exit hysteresis. `Rule::normalize` +
+  `Rule::suggest_exit`; the Smart Pages dialog simulates all inputs and
+  the editor top bar has an Auto/Pin active-page control.
+- **Protocol settings & test frame (file IPC, editor never opens COM3):**
+  `device_cmd.rs` persists `%APPDATA%\ocydash\device.json` (brightness
+  `0x03`, motion-off `0x14` `[enabled, seconds]`, live timeout `0x15`
+  `[enabled, seconds]`, RT play timeout `0x26` `[seconds]`, motor `0x25`
+  `[0/1]` explicit-only). Editor writes `_device_cmd.json` (wall-clock
+  nonce; headless accepts only fresh increasing batches) and
+  `_testframe.jpg` (one-shot JPEG consumed once); headless writes
+  `_service.json` heartbeat every 2s (editor gates Apply/Restart/Test on a
+  <4s heartbeat). Serial handshake applies persisted settings on connect.
+  Ocypus defaults from `main/_replace_Ocypus_Display`: `0x14`/`0x15`
+  `[1,250]`, `0x26` `[5]`.
+- **Theme packs (`.ocydash`):** `pack.rs` store-only ZIP of `theme.json` +
+  optional `media/<file>` + `manifest.json` (format 1, per-entry size +
+  CRC32). Export embeds localized background media (`user_owned_source`);
+  import verifies ZIP + manifest CRCs and re-runs `Theme::parse` sanitize.
+  Imported files land in the themes dir; dirty editor routes through the
+  unsaved-changes dialog.
+- **Editor UX:** multi-selection (`Vec<u32>`, primary = last; Ctrl/Shift
+  click), group drag/nudge (arrows 1px, Shift 10px), 8px grid snap toggle
+  + overlay (persisted in `ui.json`), Ctrl+D duplicate, Ctrl+C/V internal
+  clipboard, Delete/Backspace, layer raise/lower buttons, and a manual
+  sensor picker showing names with live values.
+- **Arabic UI (`i18n.rs`):** English/Arabic toggle persisted in
+  `%APPDATA%\ocydash\ui.json`; `tr()` shapes Arabic runs into presentation
+  forms and reorders mixed Arabic/Latin text for egui's LTR-only
+  rasterizer (the LCD itself still uses cosmic-text shaping).
 
 ## Build / run
 

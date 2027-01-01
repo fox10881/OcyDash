@@ -15,13 +15,12 @@
 //! written raw to the port (no 0x55 0xAA wrapper). JPEG must be <= ~80KB.
 
 pub const MAGIC: [u8; 2] = [0x55, 0xAA];
-#[allow(dead_code)]
 pub const KEY_RESTART: u8 = 0x01;
+pub const KEY_SET_LIGHT: u8 = 0x03;
 pub const KEY_GET_INFO: u8 = 0x06;
 #[allow(dead_code)]
 pub const KEY_FW_UPDATE: u8 = 0x0C;
 pub const KEY_LIVE: u8 = 0x11;
-#[allow(dead_code)]
 pub const KEY_MOTION_BEFORE_OFF: u8 = 0x14;
 pub const KEY_MOTION_TIMEOUT: u8 = 0x15;
 #[allow(dead_code)]
@@ -30,7 +29,6 @@ pub const KEY_SET_REGION: u8 = 0x20;
 pub const KEY_CLOSE: u8 = 0x21;
 #[allow(dead_code)]
 pub const KEY_SET_SERIAL: u8 = 0x23;
-#[allow(dead_code)]
 pub const KEY_MOTOR: u8 = 0x25;
 pub const KEY_RT_PLAY_TIMEOUT: u8 = 0x26;
 

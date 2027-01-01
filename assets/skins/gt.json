@@ -1,0 +1,16 @@
+{
+  "version":1, "width":300, "height":120,
+  "palette":[[87,224,247],[255,155,226],[23,26,34]],
+  "elements":[
+    {"type":"rect","bounds":[0,0,150,3],"color":"primary"},
+    {"type":"rect","bounds":[150,0,150,3],"color":"secondary"},
+    {"type":"slashes","bounds":[14,14,34,15],"color":"primary"},
+    {"type":"slashes","bounds":[252,14,34,15],"color":"secondary","mirror":true},
+    {"type":"text","bounds":[50,9,200,24],"text":"{label}","size":21,"color":"primary"},
+    {"type":"text","bounds":[10,37,280,56],"text":"{reading}","size":60,"color":"text","when":"not_chart"},
+    {"type":"history","bounds":[10,36,280,78],"color":"primary","when":"chart"},
+    {"type":"segments","bounds":[15,102,270,8],"count":24,"track":[53,59,73],"color":"dynamic","when":"numeric"},
+    {"type":"rect","bounds":[0,118,150,2],"color":"primary"},
+    {"type":"rect","bounds":[150,118,150,2],"color":"secondary"}
+  ]
+}

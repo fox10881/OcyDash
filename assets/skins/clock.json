@@ -1,0 +1,21 @@
+{
+  "version":1, "width":640, "height":289,
+  "palette":[[87,224,247],[255,155,226],[23,26,34]],
+  "elements":[
+    {"type":"rect","bounds":[0,0,320,3],"color":"primary"},
+    {"type":"rect","bounds":[320,0,320,3],"color":"secondary"},
+    {"type":"rect","bounds":[0,286,320,3],"color":"primary"},
+    {"type":"rect","bounds":[320,286,320,3],"color":"secondary"},
+    {"type":"slashes","bounds":[16,207,48,24],"color":"primary"},
+    {"type":"slashes","bounds":[576,207,48,24],"color":"secondary","mirror":true},
+    {"type":"text","bounds":[57,21,242,160],"text":"{hours}","color":"primary","when":"split"},
+    {"type":"text","bounds":[341,21,242,160],"text":"{minutes}","color":"secondary","when":"split"},
+    {"type":"text","bounds":[296.5,152.5,47,23],"text":"{period}","size":27,"color":"text","when":"split12"},
+    {"type":"text","bounds":[300,34,40,106],"text":":","color":"text","when":"split12","scale":0.8},
+    {"type":"text","bounds":[300,48,40,106],"text":":","color":"text","when":"split24","scale":0.8},
+    {"type":"text","bounds":[20,21,600,160],"text":"{time}","color":"text","when":"seconds"},
+    {"type":"text","bounds":[83,200,474,38],"text":"{date}","size":42,"color":"text"},
+    {"type":"text","bounds":[105,253,110,24],"text":"CPU","size":29,"color":"primary"},
+    {"type":"text","bounds":[425,253,110,24],"text":"GPU","size":29,"color":"secondary"}
+  ]
+}

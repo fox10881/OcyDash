@@ -1159,11 +1159,19 @@ pub(crate) fn slog(msg: &str) {
     };
     let dir = PathBuf::from(ap).join("ocydash");
     let _ = fs::create_dir_all(&dir);
+    let path = dir.join("sensors.log");
+    // The service runs for weeks — rotate at 1 MiB, keeping one old file.
+    const MAX_LOG_BYTES: u64 = 1024 * 1024;
+    if fs::metadata(&path).map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false) {
+        let old = dir.join("sensors.log.1");
+        let _ = fs::remove_file(&old);
+        let _ = fs::rename(&path, &old);
+    }
     let line = format!("{} {msg}\n", chrono::Local::now().format("%H:%M:%S"));
     if let Ok(mut f) = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("sensors.log"))
+        .open(path)
     {
         use std::io::Write;
         let _ = f.write_all(line.as_bytes());

@@ -78,6 +78,8 @@ pub enum WidgetKind {
     GpuMemClock,
     Clock,
     CustomText { text: String },
+    HistorySparkline,
+    HistoryMinMax,
 }
 
 impl WidgetKind {
@@ -111,6 +113,8 @@ impl WidgetKind {
                 text: String::new(),
             },
         ),
+        ("History Sparkline", WidgetKind::HistorySparkline),
+        ("Min/Max/Avg", WidgetKind::HistoryMinMax),
     ];
 
     pub fn label(&self) -> &'static str {
@@ -139,6 +143,8 @@ impl WidgetKind {
             Self::GpuMemClock => "GPU Memory Clock",
             Self::Clock => "Clock",
             Self::CustomText { .. } => "Custom Text",
+            Self::HistorySparkline => "History Sparkline",
+            Self::HistoryMinMax => "Min/Max/Avg",
         }
     }
 
@@ -217,6 +223,10 @@ pub struct Widget {
     pub clock_seconds: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub calendar_panel: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sensor_theme: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensor_palette: Option<[[u8; 3]; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clock_12h: bool,
     #[serde(default = "df_color")]
@@ -264,6 +274,16 @@ pub struct Widget {
     /// entry of the category's sensor list (see sensors.rs SensorCat).
     #[serde(default)]
     pub sensor_idx: usize,
+    /// History widgets: which CSV metric to plot/average.
+    #[serde(default)]
+    pub history_metric: crate::usagelog::HistoryMetric,
+    /// History widgets: lookback window in minutes.
+    #[serde(default = "df_history_minutes")]
+    pub history_minutes: u32,
+}
+
+fn df_history_minutes() -> u32 {
+    15
 }
 
 fn df_font() -> f32 {
@@ -316,11 +336,15 @@ impl Widget {
             WidgetKind::CpuTemp | WidgetKind::GpuTemp => 96.0,
             WidgetKind::Clock => 64.0,
             WidgetKind::CpuName | WidgetKind::GpuName => 26.0,
+            WidgetKind::HistorySparkline => 28.0,
+            WidgetKind::HistoryMinMax => 30.0,
             _ => 40.0,
         };
         let (w, h) = match &kind {
             WidgetKind::CpuName | WidgetKind::GpuName => (560.0, 40.0),
             WidgetKind::CustomText { .. } => (420.0, 60.0),
+            WidgetKind::HistorySparkline => (420.0, 140.0),
+            WidgetKind::HistoryMinMax => (420.0, 50.0),
             _ => (300.0, 120.0),
         };
         Self {
@@ -336,6 +360,8 @@ impl Widget {
             fit_text: false,
             clock_seconds: true,
             calendar_panel: false,
+            sensor_theme: String::new(),
+            sensor_palette: None,
             clock_12h: false,
             color: df_color(),
             visible: true,
@@ -353,6 +379,8 @@ impl Widget {
             bar_real_value: false,
             bar_show_total: false,
             sensor_idx: 0,
+            history_metric: crate::usagelog::HistoryMetric::CpuLoad,
+            history_minutes: 15,
         }
     }
 
@@ -458,7 +486,10 @@ impl Widget {
         // override shows user text, not the feed's hardware name.
         if !s.alive {
             match &self.kind {
-                WidgetKind::Clock | WidgetKind::CustomText { .. } => {}
+                WidgetKind::Clock
+                | WidgetKind::CustomText { .. }
+                | WidgetKind::HistorySparkline
+                | WidgetKind::HistoryMinMax => {}
                 WidgetKind::CpuName | WidgetKind::GpuName if !self.text_override.is_empty() => {}
                 _ => return "---".into(),
             }
@@ -665,6 +696,32 @@ impl Widget {
                 time
             }
             WidgetKind::CustomText { text } => text.clone(),
+            WidgetKind::HistorySparkline => {
+                let st = crate::usagelog::history_stats(self.history_metric, self.history_minutes);
+                if st.count == 0 {
+                    "No data yet".into()
+                } else {
+                    // Signature also hashes this string; including count and
+                    // last value guarantees a redraw whenever new rows land.
+                    format!("{:.2}|{:.2}|{:.2}|{}", st.last, st.min, st.max, st.count)
+                }
+            }
+            WidgetKind::HistoryMinMax => {
+                let st = crate::usagelog::history_stats(self.history_metric, self.history_minutes);
+                if st.count == 0 {
+                    "No data yet".into()
+                } else {
+                    let u = if self.show_unit {
+                        self.history_metric.unit()
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "Min {:.*}{u}  Avg {:.*}{u}  Max {:.*}{u}",
+                        d, st.min, d, st.avg, d, st.max
+                    )
+                }
+            }
         }
     }
 }
@@ -983,7 +1040,7 @@ pub fn sanitize(name: &str) -> String {
 /// into the user-readable themes dir would be a privilege-mediated
 /// exfiltration via planted theme JSON. Canonicalizing both sides kills
 /// symlink/junction/8.3 tricks (`user\link -> C:\Windows` resolves out).
-fn user_owned_source(src: &std::path::Path) -> bool {
+pub(crate) fn user_owned_source(src: &std::path::Path) -> bool {
     let Ok(src) = src.canonicalize() else {
         return false;
     };

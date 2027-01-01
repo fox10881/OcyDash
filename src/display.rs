@@ -4,10 +4,10 @@
 //! responses, and auto-reconnects on write failure.
 
 use crate::protocol::{
-    FrameParser, KEY_GET_INFO, KEY_LIVE, KEY_MOTION_TIMEOUT, KEY_RT_PLAY_TIMEOUT, Response,
-    cmd_frame, jpeg_frame,
+    FrameParser, KEY_GET_INFO, KEY_LIVE, Response, cmd_frame, jpeg_frame,
 };
 use serialport::{SerialPort, SerialPortType};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,7 +19,13 @@ pub const BAUD: u32 = 2_000_000;
 const KEEPALIVE: Duration = Duration::from_millis(1500);
 const RECONNECT: Duration = Duration::from_millis(1500);
 
-type FrameSlot = Arc<(Mutex<Option<(Instant, Vec<u8>)>>, Condvar)>;
+struct Shared {
+    frame: Mutex<Option<(Instant, Vec<u8>)>>,
+    cv: Condvar,
+    /// Pre-built command frames queued by the editor IPC channel.
+    cmds: Mutex<VecDeque<Vec<u8>>>,
+}
+type FrameSlot = Arc<Shared>;
 type PendingLive = Arc<Mutex<Option<Instant>>>;
 
 #[derive(Default, Clone)]
@@ -41,9 +47,18 @@ pub struct EngineHandle {
 impl EngineHandle {
     /// Queue a pre-encoded JPEG frame (latest wins; slow frames are dropped).
     pub fn push_frame(&self, jpeg: Vec<u8>) {
-        let (m, cv) = &*self.slot;
-        *m.lock().unwrap() = Some((Instant::now(), jpeg));
-        cv.notify_one();
+        *self.slot.frame.lock().unwrap() = Some((Instant::now(), jpeg));
+        self.slot.cv.notify_one();
+    }
+
+    /// Queue a protocol command frame to be written on the serial writer.
+    pub fn push_command(&self, key: u8, value: &[u8]) {
+        self.slot
+            .cmds
+            .lock()
+            .unwrap()
+            .push_back(cmd_frame(key, value));
+        self.slot.cv.notify_one();
     }
 
     pub fn stats(&self) -> EngineStats {
@@ -52,7 +67,7 @@ impl EngineHandle {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.slot.1.notify_one();
+        self.slot.cv.notify_one();
     }
 }
 
@@ -116,11 +131,11 @@ fn reader_thread(
                         }
                         match std::str::from_utf8(&payload) {
                             Ok(t) if t.starts_with('{') => {
-                                eprintln!("[dev <-] key=0x{key:02X} {t}")
+                                log(&format!("[dev <-] key=0x{key:02X} {t}"));
                             }
                             _ => {
                                 if payload != [0u8] {
-                                    eprintln!("[dev <-] key=0x{key:02X} {payload:02X?}")
+                                    log(&format!("[dev <-] key=0x{key:02X} {payload:02X?}"));
                                 }
                             }
                         }
@@ -142,7 +157,11 @@ fn reader_thread(
 
 /// Start the engine on a background thread. Reconnects forever on errors.
 pub fn start(port_name: Option<String>, stop: Arc<AtomicBool>) -> EngineHandle {
-    let slot = Arc::new((Mutex::new(None), Condvar::new()));
+    let slot = Arc::new(Shared {
+        frame: Mutex::new(None),
+        cv: Condvar::new(),
+        cmds: Mutex::new(VecDeque::new()),
+    });
     let stats = Arc::new(Mutex::new(EngineStats::default()));
     let handle = EngineHandle {
         slot: slot.clone(),
@@ -215,13 +234,13 @@ fn engine_loop(
             }
         }
 
-        // take newest frame or wait for keepalive deadline
-        let (m, cv) = &*slot;
+        // take newest frame or wait for keepalive deadline (or a command)
         let frame = {
-            let mut g = m.lock().unwrap();
-            if g.is_none() {
+            let mut g = slot.frame.lock().unwrap();
+            let has_cmd = !slot.cmds.lock().unwrap().is_empty();
+            if g.is_none() && !has_cmd {
                 let remain = KEEPALIVE.saturating_sub(last_keepalive.elapsed());
-                let (g2, _) = cv.wait_timeout(g, remain).unwrap();
+                let (g2, _) = slot.cv.wait_timeout(g, remain).unwrap();
                 g = g2;
             }
             g.take()
@@ -229,7 +248,21 @@ fn engine_loop(
 
         let p = port.as_mut().unwrap();
         let mut failed = false;
-        if let Some((queued, jpeg)) = frame {
+        // drain queued protocol commands first (device settings, restart...)
+        let cmds: Vec<Vec<u8>> = {
+            let mut q = slot.cmds.lock().unwrap();
+            q.drain(..).collect()
+        };
+        for cmd in cmds {
+            if p.write_all(&cmd).and_then(|_| p.flush()).is_err() {
+                failed = true;
+                break;
+            }
+            log(&format!("command sent ({} bytes)", cmd.len()));
+        }
+        if failed {
+            // fall through to reconnect handling below
+        } else if let Some((queued, jpeg)) = frame {
             let queue = queued.elapsed();
             let n = jpeg.len();
             let frame = jpeg_frame(&jpeg);
@@ -284,8 +317,11 @@ fn handshake(port: &mut dyn SerialPort) {
     let _ = port.write_all(&cmd_frame(KEY_GET_INFO, &[]));
     let _ = port.flush();
     std::thread::sleep(Duration::from_millis(300));
-    let _ = port.write_all(&cmd_frame(KEY_MOTION_TIMEOUT, &[1, 250]));
-    let _ = port.write_all(&cmd_frame(KEY_RT_PLAY_TIMEOUT, &[5]));
+    // Apply persisted device settings (brightness, motion timeout, ...).
+    let settings = crate::device_cmd::load_settings();
+    for cmd in settings.commands() {
+        let _ = port.write_all(&cmd_frame(cmd.key, &cmd.value));
+    }
     let _ = port.flush();
 }
 

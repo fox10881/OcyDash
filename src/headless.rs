@@ -12,7 +12,7 @@ use crate::background::BgEngine;
 use crate::display;
 use crate::render::{Renderer, rotate_rgba_into};
 use crate::sensors;
-use crate::theme::smart::Switch;
+use crate::theme::smart::{Context, Switch};
 use crate::theme::{Theme, last_theme_path, themes_dir};
 use chrono::Timelike;
 use std::path::PathBuf;
@@ -69,11 +69,27 @@ pub fn run_headless(port: Option<String>) -> i32 {
     let mut base_dirty = true;
     let mut last_sig = 0u64;
     let mut last_second = 0u32;
+    let mut last_hist_rev = u64::MAX;
     let mut clock_visible = false;
     let mut rot_buf: Vec<u8> = Vec::new();
     let mut jpeg_buf: Vec<u8> = Vec::with_capacity(crate::protocol::JPEG_MAX_KB * 1024);
+    // Editor IPC: ignore stale command batches / test frames from before us.
+    let mut cmd_nonce = crate::device_cmd::current_nonce();
+    let mut tf_mtime = crate::device_cmd::test_frame_mtime();
+    let mut last_hb = Instant::now() - Duration::from_secs(10);
 
     'outer: loop {
+        // service heartbeat + editor command/test-frame channels
+        if last_hb.elapsed() >= Duration::from_secs(2) {
+            crate::device_cmd::write_heartbeat();
+            last_hb = Instant::now();
+        }
+        for cmd in crate::device_cmd::poll_commands(&mut cmd_nonce) {
+            engine.push_command(cmd.key, &cmd.value);
+        }
+        if let Some(bytes) = crate::device_cmd::poll_test_frame(&mut tf_mtime) {
+            engine.push_frame(bytes);
+        }
         // tray-icon's win32 backend delivers events through the creating
         // thread's message queue — pump it every iteration
         if pump_messages() {
@@ -147,7 +163,8 @@ pub fn run_headless(port: Option<String>) -> i32 {
                 base_dirty = true;
             }
             if fresh {
-                rules.update(s, now, sample.smart_loads());
+                let ctx = Context::live(&sample);
+                rules.update(s, now, &ctx);
             }
             if fresh || theme_dirty || expired {
                 theme
@@ -165,6 +182,7 @@ pub fn run_headless(port: Option<String>) -> i32 {
             base_dirty = true;
         }
         let widgets = theme.layout(active_page);
+        base_dirty |= renderer.skins.poll(widgets);
 
         // Dynamic signature — hash of every dynamic widget's text, bar
         // fraction and box. If byte-identical to the last rendered frame,
@@ -176,8 +194,18 @@ pub fn run_headless(port: Option<String>) -> i32 {
                 .iter()
                 .any(|w| w.visible && matches!(w.kind, crate::theme::WidgetKind::Clock));
         }
+        let hist_rev = crate::usagelog::revision();
+        let hist_dirty = hist_rev != last_hist_rev;
+        if hist_dirty {
+            last_hist_rev = hist_rev;
+        }
         let sig =
-            if theme_dirty || base_dirty || fresh || (clock_visible && now as u32 != last_second) {
+            if theme_dirty
+                || base_dirty
+                || fresh
+                || hist_dirty
+                || (clock_visible && now as u32 != last_second)
+            {
                 last_second = now as u32;
                 use std::hash::{Hash, Hasher};
                 let mut sig = std::collections::hash_map::DefaultHasher::new();
@@ -198,7 +226,12 @@ pub fn run_headless(port: Option<String>) -> i32 {
                     // mode) — hash exactly what the draw path renders, or a
                     // GB-level change that leaves the rounded % identical
                     // would never trigger a redraw
-                    if w.bar {
+                    if !w.sensor_theme.is_empty() {
+                        w.text(&sample, now).hash(&mut sig);
+                        sample.ram_total.to_bits().hash(&mut sig);
+                        sample.vram_total.to_bits().hash(&mut sig);
+                        if w.bar { w.bar_text(&sample, now).hash(&mut sig); }
+                    } else if w.bar {
                         w.bar_text(&sample, now).hash(&mut sig);
                     } else {
                         w.text(&sample, now).hash(&mut sig);
@@ -270,6 +303,7 @@ pub fn run_headless(port: Option<String>) -> i32 {
     // graceful: engine writes the clear sequence then closes the port
     stop.store(true, Ordering::Relaxed);
     engine.shutdown();
+    crate::device_cmd::clear_heartbeat();
     std::thread::sleep(Duration::from_millis(250));
     eprintln!("[headless] exit");
     0

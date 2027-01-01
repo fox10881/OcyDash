@@ -1,0 +1,12 @@
+{
+  "version":1, "width":300, "height":120,
+  "palette":[[183,145,255],[64,248,232],[13,9,30]],
+  "elements":[
+    {"type":"rect","bounds":[3,3,294,114],"radius":17,"color":"primary"},
+    {"type":"rect","bounds":[5,5,290,110],"radius":15,"color":"background"},
+    {"type":"rect","bounds":[52,0,196,28],"radius":12,"color":"primary"},
+    {"type":"text","bounds":[60,3,180,21],"text":"{label}","size":20,"color":"background"},
+    {"type":"text","bounds":[14,36,272,67],"text":"{reading}","size":70,"color":"secondary","when":"not_chart"},
+    {"type":"history","bounds":[12,33,276,75],"color":"secondary","when":"chart"}
+  ]
+}

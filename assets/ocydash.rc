@@ -1,12 +1,16 @@
 1 ICON "ocydash.ico"
 
-/* RT_MANIFEST (24), id 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID —
-   embeds requireAdministrator so elevated children inherit the token */
+/* RT_MANIFEST (24), id 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID -
+   embeds requireAdministrator so elevated children inherit the token.
+   Gated by build.rs: release builds embed it; debug/test builds omit it
+   so `cargo test` can execute its harness without elevation (error 740). */
+#ifdef EMBED_MANIFEST
 1 24 "ocydash.manifest"
+#endif
 
 1 VERSIONINFO
-FILEVERSION 1,11,0,0
-PRODUCTVERSION 1,11,0,0
+FILEVERSION APP_VER_MAJOR,APP_VER_MINOR,APP_VER_PATCH,APP_VER_BUILD
+PRODUCTVERSION APP_VER_MAJOR,APP_VER_MINOR,APP_VER_PATCH,APP_VER_BUILD
 FILEOS 0x4
 FILETYPE 0x1
 {
@@ -16,11 +20,11 @@ FILETYPE 0x1
         {
             VALUE "CompanyName", "OcyDash"
             VALUE "FileDescription", "OcyDash - LCD tray driver & layout editor"
-            VALUE "FileVersion", "1.11.0.0"
+            VALUE "FileVersion", APP_VER_STR
             VALUE "InternalName", "ocydash.exe"
             VALUE "OriginalFilename", "ocydash.exe"
             VALUE "ProductName", "OcyDash"
-            VALUE "ProductVersion", "1.11.0.0"
+            VALUE "ProductVersion", APP_VER_STR
         }
     }
     BLOCK "VarFileInfo"

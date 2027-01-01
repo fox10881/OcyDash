@@ -1,0 +1,10 @@
+{
+  "version":1, "width":300, "height":120,
+  "palette":[[255,185,84],[255,82,70],[19,24,31]],
+  "elements":[
+    {"type":"ring","bounds":[6,6,108,108],"track":[51,59,74],"color":"dynamic"},
+    {"type":"text","bounds":[26,44,68,32],"text":"{percent}%","size":27,"color":"text"},
+    {"type":"text","bounds":[118,17,176,30],"text":"{label}","size":23,"color":"primary"},
+    {"type":"text","bounds":[118,51,176,52],"text":"{reading}","size":46,"color":"text"}
+  ]
+}

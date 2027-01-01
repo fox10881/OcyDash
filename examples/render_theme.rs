@@ -52,6 +52,8 @@ mod sensors {
         pub gpu_clocks: Arc<Vec<(String, f64)>>,
     }
 
+    pub fn slog(_message: &str) {}
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum SensorCat {
         CpuTemp,
@@ -92,6 +94,12 @@ mod sensors {
                 .map(|e| e.1)
                 .unwrap_or(auto)
         }
+        pub fn smart_loads(&self) -> [Option<f64>; 2] {
+            if !self.alive {
+                return [None, None];
+            }
+            [Some(self.cpu_load), Some(self.gpu_load)]
+        }
     }
 }
 
@@ -115,6 +123,12 @@ mod job {
 
 #[path = "../src/background.rs"]
 mod background;
+#[path = "../src/usagelog.rs"]
+#[allow(dead_code)]
+mod usagelog;
+#[path = "../src/sysctx.rs"]
+#[allow(dead_code)]
+mod sysctx;
 #[path = "../src/render.rs"]
 mod render;
 #[path = "../src/theme.rs"]

@@ -102,21 +102,21 @@ pub fn dialog(id: &str) -> egui::Modal {
         .frame(panel(PANEL, 20, 18).corner_radius(14).stroke((1.0, LINE)))
 }
 
-pub fn title(ui: &mut Ui, icon: &str, label: &str) {
+pub fn title(ui: &mut Ui, icon: &str, label: impl Into<String>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon).size(16.0).color(ACCENT));
-        ui.heading(label);
+        ui.heading(label.into());
     });
 }
 
-pub fn section(ui: &mut Ui, label: &str) {
+pub fn section(ui: &mut Ui, label: impl Into<String>) {
     ui.add_space(3.0);
     ui.separator();
-    ui.label(RichText::new(label).heading().size(14.0));
+    ui.label(RichText::new(label.into()).heading().size(14.0));
 }
 
-pub fn primary(label: &'static str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label).heading().size(14.0).color(CANVAS))
+pub fn primary(label: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(label.into()).heading().size(14.0).color(CANVAS))
         .min_size(vec2(88.0, 34.0))
         .fill(ACCENT)
         .stroke(Stroke::NONE)

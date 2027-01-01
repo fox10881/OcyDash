@@ -1,0 +1,11 @@
+{
+  "version":1, "width":300, "height":90,
+  "palette":[[59,226,166],[255,149,78],[16,21,27]],
+  "elements":[
+    {"type":"rect","bounds":[0,0,5,90],"color":"primary"},
+    {"type":"text","bounds":[14,5,272,22],"text":"{label}","size":20,"color":"primary"},
+    {"type":"text","bounds":[12,28,276,49],"text":"{reading}","size":48,"color":"text","when":"not_chart"},
+    {"type":"history","bounds":[10,28,284,60],"color":"primary","when":"chart"},
+    {"type":"bar","bounds":[15,81,270,4],"color":"dynamic","track":[47,61,74],"radius":2,"when":"numeric"}
+  ]
+}
