@@ -89,6 +89,18 @@ It stays honest because OcyDash is built as a **dual-mode architecture**:
 - **Crash-safe children** — spawned helpers (ffmpeg, sensor feed) are bound
   to a kill-on-close job object, so nothing is ever left running.
 
+## Sensor themes
+
+Select a widget in **OcyDash Editor → Sensor theme** to try GT Racing,
+Minimal or Neon. Numeric readings also support Gauge, and the clock includes
+GT Clock. Each widget keeps its own selection and colors.
+
+Use **Open folder** to copy a JSON design under a new name. Select the copy,
+then edit and save the JSON to preview changes without rebuilding OcyDash.
+Press **Ctrl+S** to save the selection in your dashboard. See the
+[JSON examples and Arabic guide](assets/skins/README.md) or open
+`%APPDATA%\ocydash\SensorThemes`.
+
 ## Installation & Usage
 
 1. Download **`OcyDash-Setup-x.x.x.exe`** from the
@@ -106,9 +118,9 @@ It stays honest because OcyDash is built as a **dual-mode architecture**:
 > **Requirements:** Windows 10/11 x64, **administrator rights** — OcyDash
 > embeds a `requireAdministrator` manifest because the HWiNFO sensor driver
 > is kernel-level (one consent at launch; the startup task bypasses it at
-> logon). Everything needed ships in the installer — the bundled
-> `HWiNFO64.dll` feeds sensors directly via native FFI, and the vendor's
-> `SystemInfos.exe` helper remains only as a dormant fallback.
+> logon). The installer bundles `HWiNFO64.dll` and the fallback
+> `SystemInfos.exe` helper. If readings are missing, check that the
+> official Ocypus Display installer has registered the sensor driver.
 
 ## Smart pages
 
