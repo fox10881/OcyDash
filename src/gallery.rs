@@ -34,30 +34,23 @@ pub enum GalleryAction {
 
 struct Tile {
     source: Source,
-    in_library: bool,
     texture: Option<TextureHandle>,
     note: &'static str,
 }
 
+/// One flat grid: every saved theme plus every factory original, always.
+/// Duplicated names are fine — the saved copy is the editable file while
+/// the original stays a pristine template (captioned "Original"), and
+/// clicking it mints "<name> 2" rather than touching the copy.
 fn catalog(files: &[PathBuf]) -> Vec<Tile> {
     let saved = files.iter().cloned().map(Source::Saved);
     let originals = GALLERY.iter().map(Source::Original);
     saved
         .chain(originals)
-        .map(|source| {
-            // In the main view a customized copy takes precedence. The original
-            // is always accessible from the separate Originals tab.
-            let in_library = matches!(source, Source::Saved(_))
-                || !files.iter().any(|p| {
-                    p.file_stem()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(source.name()))
-                });
-            Tile {
-                source,
-                in_library,
-                texture: None,
-                note: "Loading…",
-            }
+        .map(|source| Tile {
+            source,
+            texture: None,
+            note: "Loading…",
         })
         .collect()
 }
@@ -98,7 +91,6 @@ fn preview(source: &Source, r: &mut Renderer, sample: &SysSample, now: f64) -> P
 
 pub struct Gallery {
     pub open: bool,
-    originals: bool,
     tiles: Vec<Tile>,
     pending: mpsc::Receiver<(usize, Preview)>,
     search: String,
@@ -122,7 +114,6 @@ impl Gallery {
         });
         Self {
             open: true,
-            originals: false,
             tiles,
             pending,
             search: String::new(),
@@ -151,9 +142,9 @@ impl Gallery {
         }
 
         let mut picked = None;
-        let count = self.tiles.iter().filter(|t| t.in_library).count();
+        let count = self.tiles.len();
         // Leave room for three rows (12 themes) even at the minimum 900×600.
-        let compact = count > 6 && !self.originals;
+        let compact = count > 6;
         let (cols, rows) = if compact { (4, 3) } else { (3, 2) };
         let viewport = ctx.content_rect();
         let width_limit = (viewport.width() - 112.0) / cols as f32;
@@ -170,29 +161,24 @@ impl Gallery {
                 ui.set_width((width + 12.0) * cols as f32 + 8.0);
                 ui.set_height(grid_height + 54.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.originals, false, format!("All themes  {count}"));
-                    ui.selectable_value(&mut self.originals, true, format!("Originals  {}", GALLERY.len()));
+                    ui.label(
+                        egui::RichText::new(format!("{count} themes"))
+                            .color(ui.visuals().weak_text_color()),
+                    );
                     ui.separator();
                     ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search themes…").desired_width(210.0));
                     if !self.search.is_empty() && ui.small_button("Clear").clicked() {
                         self.search.clear();
                     }
                 });
-                ui.small(if self.originals {
-                    "Choose an original to create a new editable copy. Previews use sample readings."
-                } else {
-                    "Open a saved theme or choose an original to create an editable copy."
-                });
+                ui.small("Open a saved theme, or click an original to create an editable copy. Previews use sample readings.");
                 ui.add_space(6.0);
                 let query = self.search.trim().to_lowercase();
                 let filtered: Vec<_> = self.tiles.iter().filter(|tile| {
-                    let included = if self.originals {
-                        matches!(tile.source, Source::Original(_))
-                    } else { tile.in_library };
-                    included && tile.source.name().to_lowercase().contains(&query)
+                    tile.source.name().to_lowercase().contains(&query)
                 }).collect();
                 egui::ScrollArea::vertical()
-                    .id_salt(("themes", self.originals, query.is_empty()))
+                    .id_salt(("themes", query.is_empty()))
                     .max_height(grid_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -220,20 +206,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_prefers_saved_themes_and_keeps_originals_available() {
+    fn catalog_is_one_flat_grid_of_saved_then_originals() {
         let paths = ["ORBIT.json", "Orbit 2.json", "custom.json"].map(PathBuf::from);
         let tiles = catalog(&paths);
-        let library: Vec<_> = tiles.iter().filter(|t| t.in_library).collect();
-        assert_eq!(library.len(), GALLERY.len() + 2);
-        assert!(matches!(&library[0].source, Source::Saved(path) if path == &paths[0]));
-        assert_eq!(library[1].source.name(), "Orbit 2");
-        assert_eq!(library[2].source.name(), "custom");
+        // everything is always visible: 3 saved + every factory original,
+        // even though one saved theme shares the Orbit name
+        assert_eq!(tiles.len(), paths.len() + GALLERY.len());
+        assert!(matches!(&tiles[0].source, Source::Saved(path) if path == &paths[0]));
+        assert_eq!(tiles[1].source.name(), "Orbit 2");
+        assert_eq!(tiles[2].source.name(), "custom");
         assert!(
-            tiles
+            tiles[paths.len()..]
                 .iter()
-                .any(|t| !t.in_library && t.source.name() == "Orbit")
+                .all(|t| matches!(t.source, Source::Original(_)))
         );
-        assert!(catalog(&[]).iter().all(|tile| tile.in_library));
+        assert_eq!(catalog(&[]).len(), GALLERY.len());
     }
 }
 

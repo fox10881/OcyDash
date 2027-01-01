@@ -236,6 +236,13 @@ a second X click would slip past the dialog. Invariant: dirty_save can
 never survive a theme switch, so the fresh `_editing.json` always
 belongs to the active theme — no name-matching needed headless-side.
 
+**Gallery is one flat grid (since 1.9.1):** the All/Originals tabs are
+gone — every saved theme plus every factory original renders in a
+single search-filtered grid. Name collisions are harmless: the saved
+copy is the editable file, the original stays a pristine template
+(captioned "Original"), and clicking it mints "<name> 2" via
+Preset::create's stem-collision loop rather than touching the copy.
+
 **Gallery theme deletion (since 1.9.0):** saved-theme tiles carry a
 trash affordance at the bottom-right of the caption row (factory
 Originals don't — they are embedded, not files). The currently-open
